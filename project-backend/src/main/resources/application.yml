@@ -1,0 +1,49 @@
+# Digital Medical & Pharmacy - Zing Zing Pharmacy backend configuration.
+# Every credential is read from environment variables. The fallbacks below are
+# local-development defaults only (in-memory H2) and must be
+# overridden in any shared or deployed environment.
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: zing-zing-pharmacy
+  datasource:
+    # Example for PostgreSQL: DB_URL=jdbc:postgresql://localhost:5432/pharmacy
+    url: ${DB_URL:jdbc:h2:mem:pharmacy;DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE}
+    username: ${DB_USERNAME:sa}
+    password: ${DB_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:update}
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+        default_batch_fetch_size: 50
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+app:
+  security:
+    # Leave JWT_SECRET unset locally to use a random per-process key.
+    jwt-secret: ${JWT_SECRET:}
+    jwt-expiration-minutes: ${JWT_EXPIRATION_MINUTES:480}
+    cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+  seed:
+    enabled: ${SEED_DATA:true}
+    admin-email: ${ADMIN_EMAIL:admin.pharmacy@gmail.com}
+    admin-password: ${ADMIN_PASSWORD:}
+    user-email: ${USER_EMAIL:user.pharmacy@gmail.com}
+    user-password: ${USER_PASSWORD:}

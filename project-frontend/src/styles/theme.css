@@ -1,0 +1,205 @@
+/* Zing Zing Pharmacy - Digital Medical & Pharmacy
+   Design tokens and Bootstrap overrides: a calm clinical teal palette with
+   crisp white surfaces and clear status colours. */
+
+:root {
+  --brand-900: #0b3d3a;
+  --brand-800: #0d4f4a;
+  --brand-700: #115e59;
+  --brand-600: #0f766e;
+  --brand-500: #14918a;
+  --brand-400: #2bb3a8;
+  --brand-100: #d5f2ee;
+  --brand-50: #ecfaf8;
+
+  --accent-600: #4f46e5;
+  --accent-100: #e7e6fd;
+
+  --ink-900: #0f1f2e;
+  --ink-700: #334155;
+  --ink-500: #64748b;
+  --ink-400: #94a3b8;
+  --ink-200: #e2e8f0;
+  --ink-100: #eef2f6;
+
+  --surface: #ffffff;
+  --surface-muted: #f8fafc;
+  --page-bg: #f3f7f7;
+
+  --success-600: #15803d;
+  --success-100: #dcfce7;
+  --warning-600: #b45309;
+  --warning-100: #fef3c7;
+  --danger-600: #dc2626;
+  --danger-100: #fee2e2;
+  --info-600: #0369a1;
+  --info-100: #e0f2fe;
+
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 18px;
+  --shadow-sm: 0 1px 2px rgba(15, 31, 46, 0.06);
+  --shadow: 0 1px 3px rgba(15, 31, 46, 0.06), 0 6px 18px rgba(15, 31, 46, 0.05);
+  --shadow-lg: 0 18px 40px rgba(11, 61, 58, 0.14);
+  --focus-ring: 0 0 0 0.22rem rgba(20, 145, 138, 0.25);
+  --transition: 160ms ease;
+
+  --bs-body-font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --bs-body-color: var(--ink-900);
+  --bs-body-bg: var(--page-bg);
+  --bs-border-color: var(--ink-200);
+  --bs-link-color: var(--brand-600);
+  --bs-link-hover-color: var(--brand-800);
+  --bs-primary: var(--brand-600);
+  --bs-primary-rgb: 15, 118, 110;
+}
+
+html { scroll-behavior: smooth; }
+
+body {
+  font-family: var(--bs-body-font-family);
+  background: var(--page-bg);
+  color: var(--ink-900);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, h5, h6 { color: var(--ink-900); letter-spacing: -0.01em; }
+
+.text-brand { color: var(--brand-600) !important; }
+.min-w-0 { min-width: 0; }
+
+/* ---------- Buttons ---------- */
+.btn {
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  transition: background-color var(--transition), border-color var(--transition), color var(--transition),
+    box-shadow var(--transition), transform var(--transition);
+}
+.btn:focus-visible { box-shadow: var(--focus-ring); }
+.btn-lg { padding: 0.7rem 1.25rem; font-size: 1rem; border-radius: 10px; }
+
+.btn-brand {
+  --bs-btn-color: #fff;
+  --bs-btn-bg: var(--brand-600);
+  --bs-btn-border-color: var(--brand-600);
+  --bs-btn-hover-color: #fff;
+  --bs-btn-hover-bg: var(--brand-700);
+  --bs-btn-hover-border-color: var(--brand-700);
+  --bs-btn-active-color: #fff;
+  --bs-btn-active-bg: var(--brand-800);
+  --bs-btn-active-border-color: var(--brand-800);
+  --bs-btn-disabled-color: #fff;
+  --bs-btn-disabled-bg: var(--brand-400);
+  --bs-btn-disabled-border-color: var(--brand-400);
+  box-shadow: 0 1px 2px rgba(11, 61, 58, 0.2);
+}
+.btn-brand:not(:disabled):hover { transform: translateY(-1px); }
+
+.btn-outline-brand {
+  --bs-btn-color: var(--brand-700);
+  --bs-btn-border-color: var(--brand-100);
+  --bs-btn-bg: #fff;
+  --bs-btn-hover-color: var(--brand-800);
+  --bs-btn-hover-bg: var(--brand-50);
+  --bs-btn-hover-border-color: var(--brand-400);
+  --bs-btn-active-color: var(--brand-800);
+  --bs-btn-active-bg: var(--brand-100);
+  --bs-btn-active-border-color: var(--brand-400);
+  --bs-btn-disabled-color: var(--ink-400);
+  --bs-btn-disabled-border-color: var(--ink-200);
+}
+
+.link-brand { color: var(--brand-600); text-decoration: none; font-weight: 600; }
+.link-brand:hover { color: var(--brand-800); text-decoration: underline; }
+
+/* ---------- Cards ---------- */
+.card {
+  border: 1px solid var(--ink-200);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  background: var(--surface);
+}
+.card-header, .card-footer {
+  background: var(--surface-muted);
+  border-color: var(--ink-200);
+}
+.card-header:first-child { border-radius: var(--radius) var(--radius) 0 0; }
+.card-footer:last-child { border-radius: 0 0 var(--radius) var(--radius); }
+
+/* ---------- Forms ---------- */
+.form-label { font-weight: 600; font-size: 0.875rem; color: var(--ink-700); margin-bottom: 0.35rem; }
+.form-control, .form-select {
+  border-color: var(--ink-200);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.8rem;
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+.form-control:focus, .form-select:focus {
+  border-color: var(--brand-400);
+  box-shadow: var(--focus-ring);
+}
+.form-control::placeholder { color: var(--ink-400); }
+.form-check-input:checked { background-color: var(--brand-600); border-color: var(--brand-600); }
+.form-check-input:focus { box-shadow: var(--focus-ring); border-color: var(--brand-400); }
+
+.input-icon .input-group-text {
+  background: var(--surface-muted);
+  border-color: var(--ink-200);
+  color: var(--ink-500);
+}
+.input-icon .form-control { border-left: 0; }
+.input-icon .input-group-text:first-child { border-right: 0; }
+.input-icon:focus-within .input-group-text { border-color: var(--brand-400); color: var(--brand-600); }
+.btn-input-addon {
+  border: 1px solid var(--ink-200);
+  border-left: 0;
+  background: var(--surface-muted);
+  color: var(--ink-500);
+  border-top-right-radius: var(--radius-sm) !important;
+  border-bottom-right-radius: var(--radius-sm) !important;
+}
+.btn-input-addon:hover { color: var(--brand-600); background: var(--brand-50); }
+.input-icon:focus-within .btn-input-addon { border-color: var(--brand-400); }
+
+/* ---------- Tables ---------- */
+.table { --bs-table-hover-bg: var(--brand-50); margin-bottom: 0; }
+.table > thead th {
+  background: var(--surface-muted);
+  color: var(--ink-500);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 700;
+  border-bottom-width: 1px;
+  white-space: nowrap;
+  padding-top: 0.8rem;
+  padding-bottom: 0.8rem;
+}
+.table > tbody td { border-color: var(--ink-100); padding-top: 0.75rem; padding-bottom: 0.75rem; }
+
+/* ---------- Tone helpers (badges, icons) ---------- */
+.tone-success { background: var(--success-100); color: var(--success-600); }
+.tone-warning { background: var(--warning-100); color: var(--warning-600); }
+.tone-danger { background: var(--danger-100); color: var(--danger-600); }
+.tone-info { background: var(--info-100); color: var(--info-600); }
+.tone-primary { background: var(--brand-100); color: var(--brand-700); }
+.tone-accent { background: var(--accent-100); color: var(--accent-600); }
+.tone-secondary { background: var(--ink-100); color: var(--ink-700); }
+
+/* ---------- Alerts ---------- */
+.app-alert { border-radius: var(--radius-sm); border-width: 1px; font-size: 0.925rem; }
+.alert-danger { background: #fff5f5; border-color: #fecaca; color: #991b1b; }
+.alert-success { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+.alert-info { background: var(--brand-50); border-color: var(--brand-100); color: var(--brand-800); }
+
+/* ---------- Modals ---------- */
+.app-modal { border: 0; border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); }
+.app-modal .modal-header, .app-modal .modal-footer { border-color: var(--ink-100); }
+.modal-backdrop.show { opacity: 0.45; background: var(--brand-900); }
+
+/* ---------- Breadcrumb ---------- */
+.breadcrumb { --bs-breadcrumb-divider-color: var(--ink-400); --bs-breadcrumb-item-active-color: var(--ink-500); }
