@@ -77,4 +77,16 @@ export const api = {
   users: () => request('/api/admin/users'),
   user: (id) => request(`/api/admin/users/${id}`),
   updateUser: (id, payload) => request(`/api/admin/users/${id}`, { method: 'PATCH', body: payload }),
+
+  mpiRuntime: () => request('/api/admin/mpi/runtime'),
+  runMpiJob: (job, ranks) => request('/api/admin/mpi/jobs', { method: 'POST', body: { job, ranks } }),
+
+  assistantStatus: () => request('/api/assistant/status'),
+  assistantSettings: (payload) => request('/api/assistant/settings', { method: 'PUT', body: payload }),
+  assistantChat: (message) => request('/api/assistant/chat', { method: 'POST', body: { message } }),
+  assistantClearHistory: () => request('/api/assistant/history', { method: 'DELETE' }),
+  assistantConfirmOrder: (previewId, payload) =>
+    request(`/api/assistant/orders/${encodeURIComponent(previewId)}/confirm`, { method: 'POST', body: payload }),
+  assistantCancelOrder: (previewId) =>
+    request(`/api/assistant/orders/${encodeURIComponent(previewId)}`, { method: 'DELETE' }),
 };

@@ -10,6 +10,7 @@ import OrdersPage from './pages/OrdersPage';
 import OrderDetailPage from './pages/OrderDetailPage';
 import AdminPage from './pages/AdminPage';
 import NotFoundPage from './pages/NotFoundPage';
+import AssistantWidget from './components/assistant/AssistantWidget';
 
 function HomeRedirect() {
   const { user, loading } = useAuth();
@@ -23,6 +24,7 @@ const AUTH_ROUTES = ['/login', '/register'];
 export default function App() {
   // Sign-in and registration are a focused, chrome-free screen.
   const isAuthRoute = AUTH_ROUTES.includes(useLocation().pathname);
+  const { user } = useAuth();
   return (
     <div className="app-shell">
       {!isAuthRoute && <AppNavbar />}
@@ -47,6 +49,7 @@ export default function App() {
           </div>
         </footer>
       )}
+      {user && !isAuthRoute && <AssistantWidget key={user.id} />}
     </div>
   );
 }

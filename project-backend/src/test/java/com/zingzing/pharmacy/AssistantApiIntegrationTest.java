@@ -1,0 +1,376 @@
+package com.zingzing.pharmacy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import com.zingzing.pharmacy.config.AppProperties;
+import com.zingzing.pharmacy.model.Medicine;
+import com.zingzing.pharmacy.model.Order;
+import com.zingzing.pharmacy.repository.MedicineRepository;
+import com.zingzing.pharmacy.repository.OrderRepository;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("h2")
+class AssistantApiIntegrationTest {
+
+    /** Stub of the Generative Language API: the behaviour per test is set through {@link #MODE}. */
+    static final AtomicReference<String> MODE = new AtomicReference<>("ALL_429");
+    static final HttpServer GEMINI = startStub();
+
+    static HttpServer startStub() {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/v1beta/models/", exchange -> {
+                String path = exchange.getRequestURI().getPath();
+                String key = exchange.getRequestHeaders().getFirst("x-goog-api-key");
+                int status;
+                String body;
+                if (key == null || !key.startsWith("AIzaTest")) {
+                    status = 400;
+                    body = "{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\"}}";
+                } else if ("ALL_429".equals(MODE.get()) || path.contains("gemini-3.5-flash-lite")) {
+                    status = 429;
+                    body = "{\"error\":{\"code\":429,\"message\":\"Resource exhausted\",\"details\":[{\"retryDelay\":\"0s\"}]}}";
+                } else {
+                    status = 200;
+                    body = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":"
+                            + "{\"name\":\"search_medicines\",\"args\":{\"query\":\"cetirizine\"}}}]}}]}";
+                }
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(status, bytes.length);
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(bytes);
+                }
+            });
+            server.start();
+            return server;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @AfterAll
+    static void stopStub() {
+        GEMINI.stop(0);
+    }
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url",
+                () -> "jdbc:h2:mem:assistant_it;DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE");
+        registry.add("app.seed.admin-password", () -> "Adm" + UUID.randomUUID());
+        registry.add("app.seed.user-password", () -> "Usr" + UUID.randomUUID());
+        registry.add("app.assistant.gemini-api-key", () -> "");
+        registry.add("app.assistant.gemini-base-url", () -> "http://127.0.0.1:" + GEMINI.getAddress().getPort());
+        registry.add("app.assistant.max-retries", () -> "1");
+    }
+
+    @Autowired
+    MockMvc mvc;
+    @Autowired
+    ObjectMapper json;
+    @Autowired
+    AppProperties properties;
+    @Autowired
+    MedicineRepository medicineRepository;
+    @Autowired
+    OrderRepository orderRepository;
+    @Autowired
+    TransactionTemplate tx;
+
+    // ---------- helpers ----------
+
+    private String login(String email, String password) throws Exception {
+        String body = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("email", email, "password", password))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return json.readTree(body).get("token").asText();
+    }
+
+    private String adminToken() throws Exception {
+        return login(properties.seed().adminEmail(), properties.seed().adminPassword());
+    }
+
+    private String freshCustomer() throws Exception {
+        String email = "chat." + UUID.randomUUID().toString().substring(0, 8) + "@example.com";
+        String body = mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("fullName", "Chat Customer", "email", email,
+                                "password", "Secure123x", "phone", "+91 90000 11111"))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return json.readTree(body).get("token").asText();
+    }
+
+    private ResultActions call(MockHttpServletRequestBuilder req, String token, Object body) throws Exception {
+        req.header("Authorization", "Bearer " + token);
+        if (body != null) {
+            req.contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body));
+        }
+        return mvc.perform(req);
+    }
+
+    private JsonNode chat(String token, String message) throws Exception {
+        String body = call(post("/api/assistant/chat"), token, Map.of("message", message))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return json.readTree(body);
+    }
+
+    private JsonNode card(JsonNode response, String type) {
+        for (JsonNode c : response.path("cards")) {
+            if (type.equals(c.path("type").asText())) {
+                return c.path("data");
+            }
+        }
+        throw new AssertionError("No " + type + " card in " + response);
+    }
+
+    private boolean hasNotice(JsonNode response, String code) {
+        for (JsonNode n : response.path("notices")) {
+            if (code.equals(n.path("code").asText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int stock(String name) {
+        return medicineRepository.findAll().stream().filter(m -> m.getName().equals(name)).findFirst()
+                .map(Medicine::getStockQuantity).orElseThrow();
+    }
+
+    private Map<String, Object> confirmBody(boolean rxAck) {
+        return Map.of("recipientName", "Chat Customer", "deliveryAddress", "12 Lake Road, Indiranagar, Bengaluru 560038",
+                "contactPhone", "+91 90000 11111", "payment", Map.of("method", "COD"), "prescriptionAcknowledged", rxAck);
+    }
+
+    // ---------- tests ----------
+
+    @Test
+    void assistantRequiresSignIn() throws Exception {
+        mvc.perform(get("/api/assistant/status")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/assistant/chat").contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"hi\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void statusReportsFallbackModeWithoutAKey() throws Exception {
+        call(get("/api/assistant/status"), freshCustomer(), null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.engine").value("FALLBACK"))
+                .andExpect(jsonPath("$.model").value("gemini-3.5-flash-lite"))
+                .andExpect(jsonPath("$.keySource").value("NONE"))
+                .andExpect(jsonPath("$.keyActive").value(false))
+                .andExpect(jsonPath("$.models.length()").value(3))
+                .andExpect(jsonPath("$.orderingEnabled").value(true));
+    }
+
+    @Test
+    void searchShowsLiveStockPriceAndRxFlag() throws Exception {
+        JsonNode res = chat(freshCustomer(), "Is Paracetamol in stock?");
+        assertThat(res.path("engine").asText()).isEqualTo("FALLBACK");
+        JsonNode meds = card(res, "medicines");
+        assertThat(meds.get(0).path("name").asText()).isEqualTo("Paracetamol");
+        assertThat(meds.get(0).path("stockQuantity").asInt()).isEqualTo(stock("Paracetamol"));
+        assertThat(meds.get(0).has("prescriptionRequired")).isTrue();
+
+        JsonNode rx = chat(freshCustomer(), "check amoxicillin");
+        assertThat(card(rx, "medicines").get(0).path("prescriptionRequired").asBoolean()).isTrue();
+        assertThat(hasNotice(rx, "RX_REQUIRED")).isTrue();
+    }
+
+    @Test
+    void chatOrderIsPreviewedThenPlacedAtomicallyOnConfirmation() throws Exception {
+        String token = freshCustomer();
+        int paracetamol = stock("Paracetamol");
+        int vitaminD = stock("Vitamin D3");
+
+        JsonNode res = chat(token, "Order 2 strips of Paracetamol and 1 Vitamin D3");
+        JsonNode preview = card(res, "orderPreview");
+        assertThat(preview.path("canConfirm").asBoolean()).isTrue();
+        assertThat(preview.path("lines")).hasSize(2);
+        assertThat(preview.path("lines").get(0).path("name").asText()).isEqualTo("Paracetamol");
+        assertThat(preview.path("lines").get(0).path("quantity").asInt()).isEqualTo(2);
+        assertThat(preview.path("subtotal").decimalValue()).isEqualByComparingTo("194.00"); // 2 x 32.50 + 129.00
+        assertThat(preview.path("deliveryFee").decimalValue()).isEqualByComparingTo("40.00");
+        assertThat(preview.path("total").decimalValue()).isEqualByComparingTo("234.00");
+
+        // Nothing is ordered until the customer confirms.
+        assertThat(stock("Paracetamol")).isEqualTo(paracetamol);
+        String previewId = preview.path("previewId").asText();
+
+        String body = call(post("/api/assistant/orders/" + previewId + "/confirm"), token, confirmBody(false))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.cards[0].type").value("orderTracking"))
+                .andExpect(jsonPath("$.cards[0].data.status").value("PLACED"))
+                .andReturn().getResponse().getContentAsString();
+        String tracking = json.readTree(body).at("/cards/0/data/trackingNumber").asText();
+        assertThat(tracking).startsWith("ZZP");
+
+        assertThat(stock("Paracetamol")).isEqualTo(paracetamol - 2);
+        assertThat(stock("Vitamin D3")).isEqualTo(vitaminD - 1);
+        tx.executeWithoutResult(s -> {
+            Order o = orderRepository.findByTrackingNumberIgnoreCase(tracking).orElseThrow();
+            assertThat(o.getItems()).hasSize(2);
+            assertThat(o.getStatusHistory()).hasSize(1);
+            assertThat(o.getStatusHistory().get(0).getStatus().name()).isEqualTo("PLACED");
+            assertThat(o.getTotalAmount()).isEqualByComparingTo("234.00");
+        });
+
+        // A preview can be used once only.
+        call(post("/api/assistant/orders/" + previewId + "/confirm"), token, confirmBody(false))
+                .andExpect(status().isConflict());
+
+        // Tracking and reorder see the new order.
+        JsonNode tracked = chat(token, "Track my latest order");
+        assertThat(card(tracked, "orderTracking").path("trackingNumber").asText()).isEqualTo(tracking);
+        JsonNode reorder = chat(token, "Reorder my last order");
+        JsonNode again = card(reorder, "orderPreview");
+        assertThat(again.path("source").asText()).isEqualTo("Reorder of " + tracking);
+        assertThat(again.path("lines")).hasSize(2);
+        assertThat(again.path("canConfirm").asBoolean()).isTrue();
+    }
+
+    @Test
+    void outOfStockItemsAreLeftOutAndRxNeedsAcknowledgement() throws Exception {
+        String token = freshCustomer();
+        JsonNode res = chat(token, "buy 1 Atorvastatin and 1 Amoxicillin");
+        JsonNode preview = card(res, "orderPreview");
+        assertThat(hasNotice(res, "OUT_OF_STOCK")).isTrue();
+        assertThat(hasNotice(res, "RX_REQUIRED")).isTrue();
+        assertThat(preview.path("prescriptionRequired").asBoolean()).isTrue();
+        assertThat(preview.path("itemCount").asInt()).isEqualTo(1);
+
+        int amox = stock("Amoxicillin");
+        String previewId = preview.path("previewId").asText();
+        call(post("/api/assistant/orders/" + previewId + "/confirm"), token, confirmBody(false))
+                .andExpect(status().isBadRequest());
+        assertThat(stock("Amoxicillin")).isEqualTo(amox);
+        call(post("/api/assistant/orders/" + previewId + "/confirm"), token, confirmBody(true))
+                .andExpect(status().isCreated());
+        assertThat(stock("Amoxicillin")).isEqualTo(amox - 1);
+    }
+
+    @Test
+    void usersCannotTrackOtherCustomersOrdersThroughChat() throws Exception {
+        String owner = freshCustomer();
+        JsonNode preview = card(chat(owner, "order 1 Cetirizine"), "orderPreview");
+        String body = call(post("/api/assistant/orders/" + preview.path("previewId").asText() + "/confirm"), owner,
+                confirmBody(false)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String tracking = json.readTree(body).at("/cards/0/data/trackingNumber").asText();
+
+        JsonNode other = chat(freshCustomer(), "where is " + tracking);
+        assertThat(other.path("cards")).isEmpty();
+        assertThat(hasNotice(other, "NOT_FOUND")).isTrue();
+    }
+
+    @Test
+    void adminAnalyticsAreRoleRestrictedAndReportRunnerAvailability() throws Exception {
+        String user = freshCustomer();
+        String admin = adminToken();
+
+        call(get("/api/admin/mpi/runtime"), user, null).andExpect(status().isForbidden());
+        call(post("/api/admin/mpi/jobs"), user, Map.of("job", "INVENTORY")).andExpect(status().isForbidden());
+
+        // The h2 profile disables the runner: the endpoint says so instead of failing obscurely.
+        call(get("/api/admin/mpi/runtime"), admin, null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.maxRanks").value(8));
+        call(post("/api/admin/mpi/jobs"), admin, Map.of("job", "INVENTORY", "ranks", 99)).andExpect(status().isBadRequest());
+        call(post("/api/admin/mpi/jobs"), admin, Map.of("job", "INVENTORY", "ranks", 2)).andExpect(status().isServiceUnavailable());
+
+        JsonNode adminChat = chat(admin, "Run MPI inventory audit");
+        assertThat(hasNotice(adminChat, "SERVICE_UNAVAILABLE")).isTrue();
+        JsonNode userChat = chat(user, "run batch analytics");
+        assertThat(userChat.path("cards").toString()).doesNotContain("mpiReport");
+
+        JsonNode adminOrder = chat(admin, "order 2 Paracetamol");
+        assertThat(adminOrder.path("cards").toString()).doesNotContain("orderPreview");
+    }
+
+    @Test
+    void sessionKeyIsValidatedAndNeverEchoed() throws Exception {
+        String token = freshCustomer();
+        call(put("/api/assistant/settings"), token, Map.of("model", "some-other-model")).andExpect(status().isBadRequest());
+        call(put("/api/assistant/settings"), token, Map.of("apiKey", "not a key")).andExpect(status().isBadRequest());
+
+        String key = "AIzaTest" + UUID.randomUUID().toString().replace("-", "");
+        String body = call(put("/api/assistant/settings"), token, Map.of("apiKey", key, "model", "gemini-3.1-flash-lite"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.engine").value("GEMINI"))
+                .andExpect(jsonPath("$.keySource").value("SESSION"))
+                .andExpect(jsonPath("$.model").value("gemini-3.1-flash-lite"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain(key);
+        assertThat(json.readTree(body).path("keyHint").asText()).endsWith(key.substring(key.length() - 4));
+
+        call(put("/api/assistant/settings"), token, Map.of("clearKey", true))
+                .andExpect(jsonPath("$.keySource").value("NONE"))
+                .andExpect(jsonPath("$.engine").value("FALLBACK"));
+    }
+
+    @Test
+    void rateLimitedModelFallsBackToNextModelThenToBuiltInParser() throws Exception {
+        String token = freshCustomer();
+        String key = "AIzaTest" + UUID.randomUUID().toString().replace("-", "");
+        call(put("/api/assistant/settings"), token, Map.of("apiKey", key, "model", "gemini-3.5-flash-lite"))
+                .andExpect(status().isOk());
+
+        // 3.5 Flash-Lite answers 429; the next free-tier model answers with a function call.
+        MODE.set("FIRST_429");
+        JsonNode viaNext = chat(token, "do you have something for allergies?");
+        assertThat(viaNext.path("engine").asText()).isEqualTo("GEMINI");
+        assertThat(viaNext.path("model").asText()).isEqualTo("gemini-3.1-flash-lite");
+        assertThat(hasNotice(viaNext, "MODEL_FALLBACK")).isTrue();
+        assertThat(card(viaNext, "medicines").get(0).path("name").asText()).isEqualTo("Cetirizine");
+
+        // Every model is rate limited: the built-in parser still completes the request.
+        MODE.set("ALL_429");
+        JsonNode viaParser = chat(token, "Order 1 Vitamin D3");
+        assertThat(viaParser.path("engine").asText()).isEqualTo("FALLBACK");
+        assertThat(hasNotice(viaParser, "RATE_LIMIT")).isTrue();
+        assertThat(card(viaParser, "orderPreview").path("canConfirm").asBoolean()).isTrue();
+    }
+
+    @Test
+    void rejectedKeyFallsBackImmediately() throws Exception {
+        String token = freshCustomer();
+        call(put("/api/assistant/settings"), token, Map.of("apiKey", "AIzaWrong" + "x".repeat(30))).andExpect(status().isOk());
+        JsonNode res = chat(token, "track my orders");
+        assertThat(res.path("engine").asText()).isEqualTo("FALLBACK");
+        assertThat(hasNotice(res, "KEY_REJECTED")).isTrue();
+    }
+
+    @Test
+    void validationRejectsEmptyMessages() throws Exception {
+        call(post("/api/assistant/chat"), freshCustomer(), Map.of("message", " ")).andExpect(status().isBadRequest());
+    }
+}

@@ -1,7 +1,8 @@
 # Digital Medical & Pharmacy - Zing Zing Pharmacy backend configuration.
-# Every credential is read from environment variables. The fallbacks below are
-# local-development defaults only (in-memory H2) and must be
-# overridden in any shared or deployed environment.
+# Data is stored in the PostgreSQL database "digital_pharmacy". Every credential
+# is read from environment variables; no password has a default value here.
+# For a quick throwaway run without PostgreSQL, start with the "h2" profile
+# (SPRING_PROFILES_ACTIVE=h2) - H2 is never used unless that profile is chosen.
 server:
   port: ${PORT:8080}
 
@@ -9,9 +10,8 @@ spring:
   application:
     name: zing-zing-pharmacy
   datasource:
-    # Example for PostgreSQL: DB_URL=jdbc:postgresql://localhost:5432/pharmacy
-    url: ${DB_URL:jdbc:h2:mem:pharmacy;DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE}
-    username: ${DB_USERNAME:sa}
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/digital_pharmacy}
+    username: ${DB_USERNAME:digital_pharmacy}
     password: ${DB_PASSWORD:}
   jpa:
     hibernate:
@@ -47,3 +47,22 @@ app:
     admin-password: ${ADMIN_PASSWORD:}
     user-email: ${USER_EMAIL:user.pharmacy@gmail.com}
     user-password: ${USER_PASSWORD:}
+  # Parallel MPI batch runner (../mpi-db-server). Workers get the datasource
+  # credentials above through their process environment only.
+  mpi:
+    enabled: ${MPI_ENABLED:true}
+    home: ${MPI_HOME_DIR:../mpi-db-server}
+    executable: ${MPI_EXEC:}
+    python: ${MPI_PYTHON:}
+    script: ${MPI_SCRIPT:}
+    default-ranks: ${MPI_DEFAULT_RANKS:4}
+    max-ranks: ${MPI_MAX_RANKS:8}
+    timeout-seconds: ${MPI_TIMEOUT_SECONDS:180}
+  # Pharmacy assistant. Without GEMINI_API_KEY it runs on the built-in intent parser.
+  assistant:
+    gemini-api-key: ${GEMINI_API_KEY:}
+    gemini-model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+    gemini-base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+    request-timeout-seconds: ${GEMINI_TIMEOUT_SECONDS:20}
+    max-retries: ${GEMINI_MAX_RETRIES:2}
+    session-idle-minutes: ${ASSISTANT_SESSION_IDLE_MINUTES:480}

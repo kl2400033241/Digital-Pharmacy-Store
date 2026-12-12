@@ -1,0 +1,176 @@
+package com.zingzing.pharmacy.service.assistant;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.zingzing.pharmacy.config.AppProperties;
+import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Minimal client for the Generative Language API {@code generateContent} call
+ * with function calling. The key travels in the {@code x-goog-api-key} header,
+ * never in the URL, so it cannot leak into access logs.
+ */
+@Component
+public class GeminiClient {
+
+    /** Free-tier models in fallback order. */
+    public static final List<String> MODELS = List.of("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash");
+    public static final Map<String, String> LABELS = Map.of(
+            "gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite",
+            "gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite",
+            "gemini-3.8-flash", "Gemini 3.8 Flash");
+
+    private static final Pattern MODEL_ID = Pattern.compile("^[a-z0-9][a-z0-9.-]{2,63}$");
+    private static final Pattern RETRY_DELAY = Pattern.compile("^(\\d+(?:\\.\\d+)?)s$");
+
+    public record FunctionCall(String name, JsonNode args) {
+    }
+
+    public record Result(String text, List<FunctionCall> calls) {
+    }
+
+    /** A failed call. status 0 means a network or timeout problem. */
+    public static class GeminiException extends RuntimeException {
+        private final int status;
+        private final Duration retryAfter;
+
+        public GeminiException(int status, String message, Duration retryAfter) {
+            super(message);
+            this.status = status;
+            this.retryAfter = retryAfter;
+        }
+
+        public int status() { return status; }
+        public Duration retryAfter() { return retryAfter; }
+        public boolean retryable() { return status == 429 || status == 0 || status >= 500; }
+        public boolean keyRejected() {
+            return status == 401 || status == 403
+                    || (status == 400 && getMessage() != null && getMessage().toLowerCase().contains("api key"));
+        }
+    }
+
+    private final ObjectMapper mapper;
+    private final HttpClient http;
+    private final String baseUrl;
+    private final Duration timeout;
+
+    public GeminiClient(ObjectMapper mapper, AppProperties properties) {
+        this.mapper = mapper;
+        AppProperties.Assistant cfg = properties.assistant();
+        String base = cfg == null || cfg.geminiBaseUrl() == null || cfg.geminiBaseUrl().isBlank()
+                ? "https://generativelanguage.googleapis.com" : cfg.geminiBaseUrl().trim();
+        this.baseUrl = base.replaceAll("/+$", "");
+        this.timeout = Duration.ofSeconds(Math.max(5, cfg == null ? 20 : cfg.requestTimeoutSeconds()));
+        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    }
+
+    public static boolean isSupportedModel(String model) {
+        return model != null && MODELS.contains(model);
+    }
+
+    public static String label(String model) {
+        return LABELS.getOrDefault(model, model);
+    }
+
+    public Result generate(String apiKey, String model, String systemInstruction, ArrayNode contents,
+                           ArrayNode functionDeclarations) {
+        if (model == null || !MODEL_ID.matcher(model).matches()) {
+            throw new GeminiException(400, "Unsupported model id", null);
+        }
+        ObjectNode body = mapper.createObjectNode();
+        body.putObject("systemInstruction").putArray("parts").addObject().put("text", systemInstruction);
+        body.set("contents", contents);
+        if (functionDeclarations != null && !functionDeclarations.isEmpty()) {
+            body.putArray("tools").addObject().set("functionDeclarations", functionDeclarations);
+            body.putObject("toolConfig").putObject("functionCallingConfig").put("mode", "AUTO");
+        }
+        body.putObject("generationConfig").put("temperature", 0.2).put("maxOutputTokens", 400);
+
+        HttpRequest request;
+        try {
+            request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1beta/models/" + model + ":generateContent"))
+                    .timeout(timeout)
+                    .header("Content-Type", "application/json")
+                    .header("x-goog-api-key", apiKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                    .build();
+        } catch (IOException e) {
+            throw new GeminiException(400, "Could not encode the request", null);
+        }
+
+        HttpResponse<String> response;
+        try {
+            response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new GeminiException(0, "Network error: " + e.getClass().getSimpleName(), null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new GeminiException(0, "Interrupted", null);
+        }
+
+        JsonNode json = parse(response.body());
+        if (response.statusCode() / 100 != 2) {
+            String message = json.path("error").path("message").asText("HTTP " + response.statusCode());
+            throw new GeminiException(response.statusCode(), message, retryAfter(response, json));
+        }
+        return toResult(json);
+    }
+
+    private JsonNode parse(String body) {
+        try {
+            return body == null || body.isBlank() ? mapper.createObjectNode() : mapper.readTree(body);
+        } catch (IOException e) {
+            return mapper.createObjectNode();
+        }
+    }
+
+    private static Result toResult(JsonNode json) {
+        StringBuilder text = new StringBuilder();
+        List<FunctionCall> calls = new ArrayList<>();
+        for (JsonNode part : json.path("candidates").path(0).path("content").path("parts")) {
+            if (part.hasNonNull("text") && !part.path("thought").asBoolean(false)) {
+                text.append(part.get("text").asText());
+            }
+            JsonNode fc = part.get("functionCall");
+            if (fc != null && fc.hasNonNull("name")) {
+                calls.add(new FunctionCall(fc.get("name").asText(), fc.path("args")));
+            }
+        }
+        return new Result(text.toString().trim(), calls);
+    }
+
+    private static Duration retryAfter(HttpResponse<String> response, JsonNode json) {
+        Duration header = response.headers().firstValue("Retry-After").map(v -> {
+            try {
+                return Duration.ofSeconds(Long.parseLong(v.trim()));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }).orElse(null);
+        if (header != null) {
+            return header;
+        }
+        for (JsonNode d : json.path("error").path("details")) {
+            Matcher m = RETRY_DELAY.matcher(d.path("retryDelay").asText(""));
+            if (m.matches()) {
+                return Duration.ofMillis((long) (Double.parseDouble(m.group(1)) * 1000));
+            }
+        }
+        return null;
+    }
+}
