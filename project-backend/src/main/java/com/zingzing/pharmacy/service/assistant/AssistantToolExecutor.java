@@ -45,7 +45,21 @@ public class AssistantToolExecutor {
         }
     }
 
-    private record Requested(String query, int quantity, Long medicineId) {
+    /** numberMayBeStrength: the count came from a trailing bare number that could be the strength instead. */
+    private record Requested(String query, int quantity, Long medicineId, boolean numberMayBeStrength) {
+    }
+
+    private static boolean isStrengthNumber(int value, String strength) {
+        if (strength == null) {
+            return false;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d+").matcher(strength);
+        while (m.find()) {
+            if (m.group().equals(String.valueOf(value))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static final int MAX_LINES = 15;
@@ -201,7 +215,8 @@ public class AssistantToolExecutor {
         for (JsonNode item : a.path("items")) {
             String name = item.path("name").asText("").trim();
             if (!name.isEmpty() && requested.size() < MAX_LINES) {
-                requested.add(new Requested(name, Math.max(1, item.path("quantity").asInt(1)), null));
+                requested.add(new Requested(name, Math.max(1, item.path("quantity").asInt(1)), null,
+                        item.path(IntentParser.NUMBER_MAY_BE_STRENGTH).asBoolean(false)));
             }
         }
         if (requested.isEmpty()) {
@@ -229,7 +244,7 @@ public class AssistantToolExecutor {
         }
         List<Requested> requested = new ArrayList<>();
         for (OrderItemDto item : past.items()) {
-            requested.add(new Requested(item.medicineName(), item.quantity(), item.medicineId()));
+            requested.add(new Requested(item.medicineName(), item.quantity(), item.medicineId(), false));
         }
         return buildPreview(requested, "Reorder of " + past.trackingNumber(), principal, session);
     }
@@ -264,8 +279,12 @@ public class AssistantToolExecutor {
                 }
                 m = match.best();
             }
+            int quantity = r.quantity();
+            if (r.numberMayBeStrength() && isStrengthNumber(quantity, m.strength())) {
+                quantity = 1; // "cetirizine 10" names the 10 mg strength, not ten packs
+            }
             medicines.put(m.id(), m);
-            quantities.merge(m.id(), r.quantity(), Integer::sum);
+            quantities.merge(m.id(), quantity, Integer::sum);
         }
 
         List<PreviewLine> lines = new ArrayList<>();

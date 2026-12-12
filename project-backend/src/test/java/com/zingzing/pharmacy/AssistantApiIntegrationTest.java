@@ -307,6 +307,88 @@ class AssistantApiIntegrationTest {
         assertThat(stock("Amoxicillin")).isEqualTo(amox - 1);
     }
 
+    private Map<String, Integer> previewLines(JsonNode preview) {
+        Map<String, Integer> lines = new java.util.LinkedHashMap<>();
+        preview.path("lines").forEach(l -> lines.put(l.path("name").asText(), l.path("quantity").asInt()));
+        return lines;
+    }
+
+    @Test
+    void naturalQuantitiesAndShorthandResolveAcrossTheCatalog() throws Exception {
+        String token = freshCustomer();
+        JsonNode res = chat(token, "Please order 2 ors, two pulse oximeters, nasal spray * 2, cetirizine x 3, "
+                + "cough syrup 2, paracetamol 650 mg 2, a thermometer and test strips 3");
+        JsonNode preview = card(res, "orderPreview");
+        assertThat(preview.path("unresolved")).isEmpty();
+        assertThat(previewLines(preview)).containsExactly(
+                Map.entry("Oral Rehydration Salts", 2),
+                Map.entry("Pulse Oximeter", 2),
+                Map.entry("Saline Nasal Spray", 2),
+                Map.entry("Cetirizine", 3),
+                Map.entry("Cough Syrup", 2),
+                Map.entry("Paracetamol", 2),
+                Map.entry("Digital Thermometer", 1),
+                Map.entry("Glucometer Test Strips", 3));
+
+        JsonNode more = card(chat(token, "order vitamin c 2, vitamin d * 3, bandages x 4, spo2 and ibuprofen 3"),
+                "orderPreview");
+        assertThat(more.path("unresolved")).isEmpty();
+        assertThat(previewLines(more)).containsExactly(
+                Map.entry("Vitamin C Chewable", 2),
+                Map.entry("Vitamin D3", 3),
+                Map.entry("Adhesive Bandages", 4),
+                Map.entry("Pulse Oximeter", 1),
+                Map.entry("Ibuprofen", 3));
+    }
+
+    @Test
+    void strengthNumbersAreNotOrderedAsQuantities() throws Exception {
+        String token = freshCustomer();
+        // "10" is Cetirizine's strength (10 mg) and "650 mg" is Paracetamol's, so each is one pack.
+        JsonNode preview = card(chat(token, "order cetirizine 10 and paracetamol 650 mg"), "orderPreview");
+        assertThat(previewLines(preview)).containsExactly(Map.entry("Cetirizine", 1), Map.entry("Paracetamol", 1));
+        // Pack sizes stay part of the name, and a trailing count after them still counts.
+        JsonNode packs = card(chat(token, "order adhesive bandages pack of 20, glucometer test strips 50 strips * 2"),
+                "orderPreview");
+        assertThat(previewLines(packs)).containsExactly(Map.entry("Adhesive Bandages", 1), Map.entry("Glucometer Test Strips", 2));
+    }
+
+    @Test
+    void trailingQuantitiesWorkForRxAndOutOfStockItems() throws Exception {
+        String token = freshCustomer();
+        JsonNode res = chat(token, "order amoxicillin 2, atorvastatin 1 and azithromycin x 2");
+        JsonNode preview = card(res, "orderPreview");
+        assertThat(preview.path("unresolved")).isEmpty();
+        assertThat(previewLines(preview)).containsExactly(
+                Map.entry("Amoxicillin", 2), Map.entry("Atorvastatin", 1), Map.entry("Azithromycin", 2));
+        // The out-of-stock line is shown but left out of the order.
+        JsonNode atorvastatin = preview.path("lines").get(1);
+        assertThat(atorvastatin.path("included").asBoolean()).isFalse();
+        assertThat(atorvastatin.path("issue").asText()).isEqualTo("Out of stock");
+        assertThat(preview.path("itemCount").asInt()).isEqualTo(4);
+        assertThat(preview.path("prescriptionRequired").asBoolean()).isTrue();
+        assertThat(hasNotice(res, "RX_REQUIRED")).isTrue();
+        assertThat(hasNotice(res, "OUT_OF_STOCK")).isTrue();
+
+        int amox = stock("Amoxicillin");
+        call(post("/api/assistant/orders/" + preview.path("previewId").asText() + "/confirm"), token, confirmBody(true))
+                .andExpect(status().isCreated());
+        assertThat(stock("Amoxicillin")).isEqualTo(amox - 2);
+    }
+
+    @Test
+    void searchUsesShorthandAndRanksTheFullNameFirst() throws Exception {
+        String token = freshCustomer();
+        assertThat(card(chat(token, "do you have ors?"), "medicines").get(0).path("name").asText())
+                .isEqualTo("Oral Rehydration Salts");
+        assertThat(card(chat(token, "is an oximeter available"), "medicines").get(0).path("name").asText())
+                .isEqualTo("Pulse Oximeter");
+        assertThat(card(chat(token, "price of cetirizine"), "medicines").get(0).path("name").asText())
+                .isEqualTo("Cetirizine");
+        assertThat(card(chat(token, "check vitamin d"), "medicines").get(0).path("name").asText())
+                .isEqualTo("Vitamin D3");
+    }
+
     @Test
     void usersCannotTrackOtherCustomersOrdersThroughChat() throws Exception {
         String owner = freshCustomer();

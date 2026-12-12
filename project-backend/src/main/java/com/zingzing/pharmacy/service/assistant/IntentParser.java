@@ -27,10 +27,22 @@ public final class IntentParser {
                     + "last order|recent orders?|past orders?|arriv\\w*)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern ORDER = Pattern.compile(
             "\\b(?:order|buy|purchase|get me|i need|i want|send me|deliver me)\\b\\s*(.*)$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern ITEM = Pattern.compile(
-            "^\\s*(?:(\\d{1,3})|(one|two|three|four|five|six|seven|eight|nine|ten|an|a)\\b)?\\s*(?:x\\s+)?"
-                    + "(?:(?:strips?|packs?|packets?|boxes?|bottles?|units?|tubes?|sachets?|pieces?|pcs|tablets?|capsules?)\\s+(?:of\\s+)?)?"
-                    + "(.+?)\\s*(?:(?:x|\\*)\\s*(\\d{1,3}))?\\s*$", Pattern.CASE_INSENSITIVE);
+    /** Item key set when a trailing bare number might be the strength rather than a count ("cetirizine 10"). */
+    public static final String NUMBER_MAY_BE_STRENGTH = "number_may_be_strength";
+
+    /** Dosage and concentration units: a number next to one of these is a strength, never a count. */
+    private static final Pattern DOSAGE_UNIT = Pattern.compile(
+            "^(mg|mgs|mcg|µg|ug|g|gm|gms|gram|grams|kg|ml|mls|l|ltr|litre|liter|iu|%|w/w|w/v|v/v)$", Pattern.CASE_INSENSITIVE);
+    /** A number glued to a dosage unit ("650mg", "1%", "60000iu"). */
+    private static final Pattern GLUED_DOSAGE = Pattern.compile(
+            "^\\d+(?:\\.\\d+)?(mg|mcg|µg|ug|g|gm|ml|l|iu|%)$", Pattern.CASE_INSENSITIVE);
+    /** Pack words: after a leading count they describe what is counted ("2 strips of …"). */
+    private static final Pattern PACK_UNIT = Pattern.compile(
+            "^(strips?|packs?|packets?|boxes?|bottles?|units?|tubes?|sachets?|pieces?|pcs|tablets?|tabs?|capsules?|caps?|"
+                    + "vials?|cans?|jars?|rolls?)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MULTIPLIER = Pattern.compile("^(x|\\*|qty|quantity|qnty|times)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern COUNT = Pattern.compile("^\\d{1,3}$");
+    private static final int MAX_IMPLICIT_COUNT = 50;
     private static final Pattern SPLIT = Pattern.compile("\\s*(?:,|;|&|\\+|\\band\\b|\\bplus\\b)\\s*", Pattern.CASE_INSENSITIVE);
     private static final Pattern FILLER = Pattern.compile(
             "\\b(please|pls|kindly|for me|now|today|asap|thanks?|thank you|can you|could you|would you|some)\\b",
@@ -45,7 +57,8 @@ public final class IntentParser {
     private static final Map<String, Integer> WORDS = Map.ofEntries(Map.entry("a", 1), Map.entry("an", 1),
             Map.entry("one", 1), Map.entry("two", 2), Map.entry("three", 3), Map.entry("four", 4),
             Map.entry("five", 5), Map.entry("six", 6), Map.entry("seven", 7), Map.entry("eight", 8),
-            Map.entry("nine", 9), Map.entry("ten", 10));
+            Map.entry("nine", 9), Map.entry("ten", 10), Map.entry("eleven", 11), Map.entry("twelve", 12),
+            Map.entry("dozen", 12), Map.entry("couple", 2), Map.entry("pair", 2));
 
     private IntentParser() {
     }
@@ -82,27 +95,115 @@ public final class IntentParser {
     static List<Map<String, Object>> parseItems(String fragment) {
         List<Map<String, Object>> items = new ArrayList<>();
         String cleaned = FILLER.matcher(fragment == null ? "" : fragment).replaceAll(" ")
-                .replaceAll("[?!.]", " ").replaceAll("\\b(to|in) (my )?cart\\b", " ").trim();
+                .replaceAll("[?!]|\\.(?!\\d)", " ")            // keep decimals such as 0.65%
+                .replaceAll("\\b(to|in) (my )?cart\\b", " ").trim();
         for (String segment : SPLIT.split(cleaned)) {
-            Matcher m = ITEM.matcher(segment);
-            if (!m.matches()) {
-                continue;
+            Map<String, Object> item = parseItem(segment);
+            if (item != null) {
+                items.add(item);
             }
-            String name = m.group(3).replaceAll("^(of|the)\\s+", "").trim();
-            if (name.isBlank() || GENERIC_ITEMS.contains(name.toLowerCase(Locale.ROOT))) {
-                continue;
-            }
-            int qty = 1;
-            if (m.group(1) != null) {
-                qty = Integer.parseInt(m.group(1));
-            } else if (m.group(2) != null) {
-                qty = WORDS.get(m.group(2).toLowerCase(Locale.ROOT));
-            } else if (m.group(4) != null) {
-                qty = Integer.parseInt(m.group(4));
-            }
-            items.add(Map.of("name", name, "quantity", qty));
         }
         return items;
+    }
+
+    /**
+     * Splits one order line into a medicine phrase and a count. Works on tokens, so it
+     * applies to any catalog item:
+     * <ul>
+     *   <li>leading count: "2 oral rehydration salts", "two pulse oximeters", "3x cetirizine",
+     *       "2 strips of paracetamol" (the pack word is dropped)</li>
+     *   <li>explicit multiplier: "saline nasal spray * 2", "cetirizine x 3", "cetirizine x3", "ibuprofen qty 2"</li>
+     *   <li>trailing bare count: "cetirizine 2", "paracetamol 650 mg 2"</li>
+     * </ul>
+     * Numbers tied to dosage units (650 mg, 1% w/w, 60000 IU) or pack sizes ("pack of 20",
+     * "50 strips", "1 unit") stay part of the phrase. A trailing bare number that could also be
+     * the strength ("cetirizine 10") is returned as a count with {@link #NUMBER_MAY_BE_STRENGTH},
+     * so the caller can check it against the matched medicine's strength.
+     */
+    static Map<String, Object> parseItem(String segment) {
+        String s = segment == null ? "" : segment.trim()
+                .replace('×', 'x')
+                .replaceAll("\\*", " * ")
+                .replaceAll("(?i)(^|\\s)x(\\d{1,3})\\s*$", "$1x $2")   // "cetirizine x3"
+                .replaceAll("(?i)^(\\d{1,3})x\\s", "$1 x ");          // "3x cetirizine"
+        List<String> tokens = new ArrayList<>(Arrays.asList(s.trim().split("\\s+")));
+        tokens.removeIf(String::isBlank);
+        if (tokens.isEmpty()) {
+            return null;
+        }
+
+        Integer trailing = null;
+        boolean trailingAmbiguous = false;
+        int n = tokens.size();
+        if (n >= 3 && COUNT.matcher(tokens.get(n - 1)).matches() && MULTIPLIER.matcher(tokens.get(n - 2)).matches()) {
+            trailing = Integer.parseInt(tokens.get(n - 1));           // "… x 3", "… * 2", "… qty 2"
+            tokens.subList(n - 2, n).clear();
+        } else if (n >= 2 && COUNT.matcher(tokens.get(n - 1)).matches()) {
+            String prev = tokens.get(n - 2);
+            int value = Integer.parseInt(tokens.get(n - 1));
+            boolean afterDosage = DOSAGE_UNIT.matcher(prev).matches() || GLUED_DOSAGE.matcher(prev).matches();
+            boolean packSize = prev.equalsIgnoreCase("of") || COUNT.matcher(prev).matches();
+            if (afterDosage) {
+                trailing = value;                                     // "paracetamol 650 mg 2"
+                tokens.remove(n - 1);
+            } else if (!packSize && value >= 1 && value <= MAX_IMPLICIT_COUNT) {
+                trailing = value;                                     // "cetirizine 2" (or a strength: "cetirizine 10")
+                trailingAmbiguous = true;
+                tokens.remove(n - 1);
+            }
+        }
+
+        Integer leading = null;
+        String first = tokens.get(0).toLowerCase(Locale.ROOT);
+        String next = tokens.size() > 1 ? tokens.get(1) : null;
+        boolean firstIsCount = COUNT.matcher(first).matches() || WORDS.containsKey(first);
+        boolean nextIsDosage = next != null && DOSAGE_UNIT.matcher(next).matches();
+        if (firstIsCount && next != null && !nextIsDosage) {
+            leading = COUNT.matcher(first).matches() ? Integer.parseInt(first) : WORDS.get(first);
+            tokens.remove(0);
+            String word = tokens.isEmpty() ? "" : tokens.get(0).toLowerCase(Locale.ROOT);
+            if ((first.equals("a") || first.equals("an")) && tokens.size() > 1
+                    && (word.equals("couple") || word.equals("pair") || word.equals("dozen"))) {
+                leading = WORDS.get(word);                                          // "a couple of …", "a dozen …"
+                tokens.remove(0);
+            }
+            if (!tokens.isEmpty() && tokens.get(0).equalsIgnoreCase("of")) {      // "a couple of …"
+                tokens.remove(0);
+            }
+            if (!tokens.isEmpty() && MULTIPLIER.matcher(tokens.get(0)).matches()) {
+                tokens.remove(0);
+            }
+            if (tokens.size() > 1 && PACK_UNIT.matcher(tokens.get(0)).matches()) {
+                tokens.remove(0);
+                if (!tokens.isEmpty() && tokens.get(0).equalsIgnoreCase("of")) {
+                    tokens.remove(0);
+                }
+            }
+        }
+
+        int quantity;
+        boolean mayBeStrength = false;
+        if (leading != null && trailing != null && trailingAmbiguous) {
+            tokens.add(String.valueOf(trailing));                      // "2 cetirizine 10": 10 is the strength
+            quantity = leading;
+        } else if (trailing != null) {
+            quantity = trailing;
+            mayBeStrength = trailingAmbiguous;
+        } else {
+            quantity = leading == null ? 1 : leading;
+        }
+
+        String name = String.join(" ", tokens).replaceAll("(?i)^(of|the)\\s+", "").trim();
+        if (name.isBlank() || name.matches("[\\d\\s.%*x]+") || GENERIC_ITEMS.contains(name.toLowerCase(Locale.ROOT))) {
+            return null;
+        }
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("name", name);
+        item.put("quantity", quantity);
+        if (mayBeStrength) {
+            item.put(NUMBER_MAY_BE_STRENGTH, true);
+        }
+        return item;
     }
 
     private static String analyticsJob(String lower) {
