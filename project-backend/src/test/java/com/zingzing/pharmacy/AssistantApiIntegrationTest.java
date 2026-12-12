@@ -41,8 +41,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("h2")
 class AssistantApiIntegrationTest {
 
-    /** Stub of the Generative Language API: the behaviour per test is set through {@link #MODE}. */
+    /**
+     * Stub of the Generative Language API. Behaviour per test is set through {@link #MODE}:
+     * ALL_429, FIRST_429 (only 3.5 Flash-Lite is rate limited) or OK. Keys starting with
+     * "AIzaTest" or "AQ.Test" are accepted; "AQ.Bad…" keys get Google's 401
+     * ACCESS_TOKEN_TYPE_UNSUPPORTED answer, anything else 400 API_KEY_INVALID.
+     * The way the last request carried its key is recorded in {@link #LAST_AUTH}.
+     */
     static final AtomicReference<String> MODE = new AtomicReference<>("ALL_429");
+    static final AtomicReference<Map<String, String>> LAST_AUTH = new AtomicReference<>(Map.of());
     static final HttpServer GEMINI = startStub();
 
     static HttpServer startStub() {
@@ -51,12 +58,23 @@ class AssistantApiIntegrationTest {
             server.createContext("/v1beta/models/", exchange -> {
                 String path = exchange.getRequestURI().getPath();
                 String key = exchange.getRequestHeaders().getFirst("x-goog-api-key");
+                String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+                String query = exchange.getRequestURI().getRawQuery();
+                LAST_AUTH.set(Map.of("x-goog-api-key", String.valueOf(key),
+                        "authorization", String.valueOf(authorization), "query", String.valueOf(query)));
                 int status;
                 String body;
-                if (key == null || !key.startsWith("AIzaTest")) {
+                if (key != null && key.startsWith("AQ.Bad")) {
+                    status = 401;
+                    body = "{\"error\":{\"code\":401,\"message\":\"API key not valid. Please pass a valid API key.\","
+                            + "\"status\":\"UNAUTHENTICATED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\","
+                            + "\"reason\":\"ACCESS_TOKEN_TYPE_UNSUPPORTED\",\"domain\":\"googleapis.com\"}]}}";
+                } else if (key == null || !(key.startsWith("AIzaTest") || key.startsWith("AQ.Test"))) {
                     status = 400;
-                    body = "{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\"}}";
-                } else if ("ALL_429".equals(MODE.get()) || path.contains("gemini-3.5-flash-lite")) {
+                    body = "{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\","
+                            + "\"details\":[{\"reason\":\"API_KEY_INVALID\"}]}}";
+                } else if ("ALL_429".equals(MODE.get())
+                        || ("FIRST_429".equals(MODE.get()) && path.contains("gemini-3.5-flash-lite"))) {
                     status = 429;
                     body = "{\"error\":{\"code\":429,\"message\":\"Resource exhausted\",\"details\":[{\"retryDelay\":\"0s\"}]}}";
                 } else {
@@ -108,6 +126,17 @@ class AssistantApiIntegrationTest {
     TransactionTemplate tx;
 
     // ---------- helpers ----------
+
+    /** Legacy-format key: "AIza" + 35 characters (39 in total). */
+    private static String legacyKey(String prefix) {
+        return (prefix + UUID.randomUUID().toString().replace("-", "") + "abcdefghij").substring(0, 39);
+    }
+
+    /** Auth-key format issued by AI Studio since May 2026: "AQ." prefix, 53 characters in total. */
+    private static String authKey(String prefix) {
+        String body = UUID.randomUUID().toString().replace("-", "") + "_" + UUID.randomUUID().toString().replace("-", "");
+        return (prefix + body).substring(0, 53);
+    }
 
     private String login(String email, String password) throws Exception {
         String body = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
@@ -322,7 +351,7 @@ class AssistantApiIntegrationTest {
         call(put("/api/assistant/settings"), token, Map.of("model", "some-other-model")).andExpect(status().isBadRequest());
         call(put("/api/assistant/settings"), token, Map.of("apiKey", "not a key")).andExpect(status().isBadRequest());
 
-        String key = "AIzaTest" + UUID.randomUUID().toString().replace("-", "");
+        String key = legacyKey("AIzaTest");
         String body = call(put("/api/assistant/settings"), token, Map.of("apiKey", key, "model", "gemini-3.1-flash-lite"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.engine").value("GEMINI"))
@@ -340,7 +369,7 @@ class AssistantApiIntegrationTest {
     @Test
     void rateLimitedModelFallsBackToNextModelThenToBuiltInParser() throws Exception {
         String token = freshCustomer();
-        String key = "AIzaTest" + UUID.randomUUID().toString().replace("-", "");
+        String key = legacyKey("AIzaTest");
         call(put("/api/assistant/settings"), token, Map.of("apiKey", key, "model", "gemini-3.5-flash-lite"))
                 .andExpect(status().isOk());
 
@@ -363,10 +392,95 @@ class AssistantApiIntegrationTest {
     @Test
     void rejectedKeyFallsBackImmediately() throws Exception {
         String token = freshCustomer();
-        call(put("/api/assistant/settings"), token, Map.of("apiKey", "AIzaWrong" + "x".repeat(30))).andExpect(status().isOk());
+        call(put("/api/assistant/settings"), token, Map.of("apiKey", legacyKey("AIzaWrong"))).andExpect(status().isOk());
         JsonNode res = chat(token, "track my orders");
         assertThat(res.path("engine").asText()).isEqualTo("FALLBACK");
         assertThat(hasNotice(res, "KEY_REJECTED")).isTrue();
+        assertThat(notice(res, "KEY_REJECTED")).contains("invalid");
+        // The built-in assistant still completed the request.
+        assertThat(res.path("reply").asText()).isNotBlank();
+    }
+
+    @Test
+    void settingsAcceptBothAiStudioKeyFormatsAndRejectMalformedKeys() throws Exception {
+        String token = freshCustomer();
+
+        String legacy = legacyKey("AIzaTest");
+        call(put("/api/assistant/settings"), token, Map.of("apiKey", legacy))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keySource").value("SESSION"))
+                .andExpect(jsonPath("$.keyHint").value("AIza••••" + legacy.substring(legacy.length() - 4)));
+
+        String auth = authKey("AQ.Test");
+        String body = call(put("/api/assistant/settings"), token, Map.of("apiKey", "  " + auth + "\n"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.engine").value("GEMINI"))
+                .andExpect(jsonPath("$.keyHint").value("AQ.••••" + auth.substring(auth.length() - 4)))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain(auth).doesNotContain(legacy);
+
+        for (String bad : List.of(
+                "AIza" + "x".repeat(10),                 // legacy prefix, too short
+                "AIza" + "x".repeat(36),                 // legacy prefix, too long
+                "AQ.short",                              // auth prefix, too short
+                "AQ." + "x".repeat(25) + ".x",           // auth key with a second dot
+                "AQ " + "x".repeat(50),                  // space instead of the dot
+                "aq." + "x".repeat(50),                  // wrong case
+                "sk-" + "x".repeat(48),                  // another provider's key format
+                "Bearer " + authKey("AQ.Test"))) {       // pasted with an auth scheme
+            call(put("/api/assistant/settings"), token, Map.of("apiKey", bad))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("\"AQ.\"")));
+        }
+        // A rejected key never replaces the active one.
+        call(get("/api/assistant/status"), token, null)
+                .andExpect(jsonPath("$.keyHint").value("AQ.••••" + auth.substring(auth.length() - 4)));
+    }
+
+    @Test
+    void authKeysAreSentInTheGoogApiKeyHeaderLikeLegacyKeys() throws Exception {
+        MODE.set("OK");
+        try {
+            for (String key : List.of(authKey("AQ.Test"), legacyKey("AIzaTest"))) {
+                String token = freshCustomer();
+                call(put("/api/assistant/settings"), token, Map.of("apiKey", key)).andExpect(status().isOk());
+
+                JsonNode res = chat(token, "anything for allergies?");
+                assertThat(res.path("engine").asText()).isEqualTo("GEMINI");
+                assertThat(res.path("model").asText()).isEqualTo("gemini-3.5-flash-lite");
+                assertThat(card(res, "medicines").get(0).path("name").asText()).isEqualTo("Cetirizine");
+
+                Map<String, String> auth = LAST_AUTH.get();
+                assertThat(auth.get("x-goog-api-key")).isEqualTo(key);
+                assertThat(auth.get("authorization")).isEqualTo("null"); // never sent as a Bearer token
+                assertThat(auth.get("query")).isEqualTo("null");         // never in the URL
+            }
+        } finally {
+            MODE.set("ALL_429");
+        }
+    }
+
+    @Test
+    void unsupportedAuthKeyIsExplainedAndFallsBackWithoutTryingOtherModels() throws Exception {
+        String token = freshCustomer();
+        call(put("/api/assistant/settings"), token, Map.of("apiKey", authKey("AQ.Bad"))).andExpect(status().isOk());
+
+        JsonNode res = chat(token, "Order 1 Vitamin D3");
+        assertThat(res.path("engine").asText()).isEqualTo("FALLBACK");
+        assertThat(notice(res, "KEY_REJECTED"))
+                .contains("ACCESS_TOKEN_TYPE_UNSUPPORTED")
+                .contains("Generative Language API");
+        assertThat(hasNotice(res, "RATE_LIMIT")).isFalse();
+        assertThat(card(res, "orderPreview").path("canConfirm").asBoolean()).isTrue();
+    }
+
+    private String notice(JsonNode response, String code) {
+        for (JsonNode n : response.path("notices")) {
+            if (code.equals(n.path("code").asText())) {
+                return n.path("message").asText();
+            }
+        }
+        throw new AssertionError("No " + code + " notice in " + response);
     }
 
     @Test

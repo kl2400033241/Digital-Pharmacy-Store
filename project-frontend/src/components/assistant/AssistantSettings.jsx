@@ -7,6 +7,11 @@ const MODEL_NOTES = {
   'gemini-3.8-flash': 'Stronger reasoning, lower free-tier rate limits.',
 };
 
+// Google AI Studio key formats: legacy standard keys ("AIza…") and the newer auth keys ("AQ.…").
+// The server applies the same rules; this check only gives instant feedback.
+const KEY_PATTERNS = [/^AIza[0-9A-Za-z_-]{35}$/, /^AQ\.[0-9A-Za-z_-]{20,200}$/];
+export const isValidApiKey = (key) => KEY_PATTERNS.some((p) => p.test(key));
+
 /** AI engine settings: a session-only API key (kept in server memory) and the preferred free-tier model. */
 export default function AssistantSettings({ status, onClose, onSaved }) {
   const [model, setModel] = useState(status?.model || 'gemini-3.5-flash-lite');
@@ -37,9 +42,16 @@ export default function AssistantSettings({ status, onClose, onSaved }) {
     }
   };
 
+  const trimmedKey = apiKey.trim();
+  const keyInvalid = trimmedKey !== '' && !isValidApiKey(trimmedKey);
+
   const submit = (e) => {
     e.preventDefault();
-    save({ model, apiKey: apiKey.trim() || undefined });
+    if (keyInvalid) {
+      setError('That doesn\'t look like a Google AI Studio API key. Keys start with "AIza" or "AQ.".');
+      return;
+    }
+    save({ model, apiKey: trimmedKey || undefined });
   };
 
   return (
@@ -72,7 +84,9 @@ export default function AssistantSettings({ status, onClose, onSaved }) {
             <input
               id="za-api-key"
               type={reveal ? 'text' : 'password'}
-              className="form-control"
+              className={`form-control ${keyInvalid ? 'is-invalid' : ''}`}
+              aria-invalid={keyInvalid}
+              aria-describedby="za-api-key-help"
               autoComplete="off"
               spellCheck={false}
               placeholder={status?.keyActive ? `Active (${status.keySource === 'SESSION' ? 'this session' : 'server'}) ${status.keyHint || ''}` : 'Paste a key to enable Gemini'}
@@ -83,6 +97,9 @@ export default function AssistantSettings({ status, onClose, onSaved }) {
             <button type="button" className="btn btn-outline-secondary" onClick={() => setReveal((v) => !v)} aria-label={reveal ? 'Hide key' : 'Show key'}>
               <i className={`bi ${reveal ? 'bi-eye-slash' : 'bi-eye'}`} />
             </button>
+          </div>
+          <div id="za-api-key-help" className={`za-hint ${keyInvalid ? 'text-danger' : ''}`}>
+            Accepts both AI Studio key formats: <code>AQ.…</code> (current) and <code>AIza…</code> (legacy).
           </div>
           <div className="za-hint">
             <i className="bi bi-shield-lock" /> Kept only in server memory for your session. It is never saved to disk or in this browser,
@@ -98,7 +115,7 @@ export default function AssistantSettings({ status, onClose, onSaved }) {
 
         <div className="za-modal-foot">
           <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onClose}>Close</button>
-          <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
+          <button type="submit" className="btn btn-sm btn-primary" disabled={saving || keyInvalid}>
             {saving ? <span className="spinner-border spinner-border-sm" aria-hidden="true" /> : <i className="bi bi-check2" />} Save
           </button>
         </div>

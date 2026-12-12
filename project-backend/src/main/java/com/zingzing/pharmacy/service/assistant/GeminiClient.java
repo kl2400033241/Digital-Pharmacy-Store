@@ -38,25 +38,57 @@ public class GeminiClient {
     private static final Pattern MODEL_ID = Pattern.compile("^[a-z0-9][a-z0-9.-]{2,63}$");
     private static final Pattern RETRY_DELAY = Pattern.compile("^(\\d+(?:\\.\\d+)?)s$");
 
+    /**
+     * Google AI Studio key formats. Both are API keys and are sent the same way, in the
+     * {@code x-goog-api-key} header: legacy standard keys ("AIza" + 35 characters) and the
+     * auth keys AI Studio issues since May 2026 ("AQ." prefix, about 53 characters in total).
+     */
+    private static final Pattern LEGACY_KEY = Pattern.compile("^AIza[0-9A-Za-z_\\-]{35}$");
+    private static final Pattern AUTH_KEY = Pattern.compile("^AQ\\.[0-9A-Za-z_\\-]{20,200}$");
+
+    public static boolean isValidApiKey(String key) {
+        return key != null && (LEGACY_KEY.matcher(key).matches() || AUTH_KEY.matcher(key).matches());
+    }
+
+    /** Non-secret display form: the format prefix and the last four characters. */
+    public static String keyHint(String key) {
+        if (key == null || key.length() < 12) {
+            return null;
+        }
+        String prefix = key.startsWith("AQ.") ? "AQ." : key.startsWith("AIza") ? "AIza" : "";
+        return prefix + "••••" + key.substring(key.length() - 4);
+    }
+
     public record FunctionCall(String name, JsonNode args) {
     }
 
     public record Result(String text, List<FunctionCall> calls) {
     }
 
-    /** A failed call. status 0 means a network or timeout problem. */
+    /**
+     * A failed call. status 0 means a network or timeout problem. reason is Google's
+     * machine-readable error reason (e.g. API_KEY_INVALID, ACCESS_TOKEN_TYPE_UNSUPPORTED,
+     * SERVICE_DISABLED) when the response carried one.
+     */
     public static class GeminiException extends RuntimeException {
         private final int status;
         private final Duration retryAfter;
+        private final String reason;
 
         public GeminiException(int status, String message, Duration retryAfter) {
+            this(status, message, retryAfter, null);
+        }
+
+        public GeminiException(int status, String message, Duration retryAfter, String reason) {
             super(message);
             this.status = status;
             this.retryAfter = retryAfter;
+            this.reason = reason;
         }
 
         public int status() { return status; }
         public Duration retryAfter() { return retryAfter; }
+        public String reason() { return reason; }
         public boolean retryable() { return status == 429 || status == 0 || status >= 500; }
         public boolean keyRejected() {
             return status == 401 || status == 403
@@ -126,7 +158,7 @@ public class GeminiClient {
         JsonNode json = parse(response.body());
         if (response.statusCode() / 100 != 2) {
             String message = json.path("error").path("message").asText("HTTP " + response.statusCode());
-            throw new GeminiException(response.statusCode(), message, retryAfter(response, json));
+            throw new GeminiException(response.statusCode(), message, retryAfter(response, json), reason(json));
         }
         return toResult(json);
     }
@@ -152,6 +184,17 @@ public class GeminiClient {
             }
         }
         return new Result(text.toString().trim(), calls);
+    }
+
+    /** Google's ErrorInfo reason, e.g. API_KEY_INVALID or ACCESS_TOKEN_TYPE_UNSUPPORTED. */
+    private static String reason(JsonNode json) {
+        for (JsonNode d : json.path("error").path("details")) {
+            String reason = d.path("reason").asText("");
+            if (!reason.isBlank()) {
+                return reason;
+            }
+        }
+        return null;
     }
 
     private static Duration retryAfter(HttpResponse<String> response, JsonNode json) {

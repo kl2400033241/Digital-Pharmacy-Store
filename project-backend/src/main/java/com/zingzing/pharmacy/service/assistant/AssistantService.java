@@ -23,7 +23,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.regex.Pattern;
 
 /**
  * Pharmacy assistant orchestration. Engine chain per message:
@@ -36,7 +35,6 @@ import java.util.regex.Pattern;
 public class AssistantService {
 
     private static final Logger log = LoggerFactory.getLogger(AssistantService.class);
-    private static final Pattern KEY_FORMAT = Pattern.compile("^[A-Za-z0-9_\\-]{20,200}$");
     private static final long BASE_BACKOFF_MS = 600;
     private static final long MAX_BACKOFF_MS = 4000;
     private static final Duration TURN_BUDGET = Duration.ofSeconds(25);
@@ -87,8 +85,8 @@ public class AssistantService {
             s.apiKey(null);
         } else if (request.apiKey() != null && !request.apiKey().isBlank()) {
             String key = request.apiKey().trim();
-            if (!KEY_FORMAT.matcher(key).matches()) {
-                throw ApiException.badRequest("That doesn't look like a Google AI Studio API key.");
+            if (!GeminiClient.isValidApiKey(key)) {
+                throw ApiException.badRequest("That doesn't look like a Google AI Studio API key. Keys start with \"AIza\" or \"AQ.\".");
             }
             s.apiKey(key);
         }
@@ -198,10 +196,10 @@ public class AssistantService {
                     }
                     return new ModelTurn(model, result, notices);
                 } catch (GeminiException e) {
-                    log.info("Assistant model {} attempt {} failed with status {}", model, attempt + 1, e.status());
+                    log.info("Assistant model {} attempt {} failed with status {} ({})", model, attempt + 1,
+                            e.status(), e.reason());
                     if (e.keyRejected()) {
-                        throw new EngineUnavailable(new Notice("danger", "KEY_REJECTED",
-                                "Google AI Studio rejected the API key. Using the built-in assistant; update the key in AI Engine Settings."));
+                        throw new EngineUnavailable(new Notice("danger", "KEY_REJECTED", rejectionMessage(e)));
                     }
                     if (!e.retryable()) {
                         break; // e.g. 404 model not available: try the next model
@@ -217,6 +215,26 @@ public class AssistantService {
                 ? new Notice("warning", "RATE_LIMIT", "Gemini free-tier limits were reached on every model. "
                 + "The built-in assistant handled this message; AI replies resume automatically.")
                 : new Notice("warning", "ENGINE_UNAVAILABLE", "Gemini is unreachable right now, so the built-in assistant answered."));
+    }
+
+    /** Actionable explanation of why Google refused the key, based on its error reason. */
+    static String rejectionMessage(GeminiException e) {
+        String fallback = " The built-in assistant is answering meanwhile.";
+        String reason = e.reason() == null ? "" : e.reason();
+        return switch (reason) {
+            case "ACCESS_TOKEN_TYPE_UNSUPPORTED", "API_KEY_SERVICE_BLOCKED" ->
+                    "Google did not accept this key for the Gemini API (" + reason + "). In Google AI Studio, check that "
+                            + "the key is restricted to the Gemini API and its project has the Generative Language API "
+                            + "enabled, or create a new key." + fallback;
+            case "SERVICE_DISABLED" ->
+                    "The Generative Language API is disabled for this key's Google Cloud project. Enable it, then retry."
+                            + fallback;
+            case "API_KEY_INVALID" ->
+                    "Google AI Studio reports this API key as invalid or deleted. Paste a current key in AI Engine Settings."
+                            + fallback;
+            default -> "Google AI Studio rejected the API key" + (reason.isEmpty() ? "" : " (" + reason + ")")
+                    + ". Update the key in AI Engine Settings." + fallback;
+        };
     }
 
     private static long backoff(int attempt, Duration retryAfter, Instant deadline) {
@@ -279,6 +297,6 @@ public class AssistantService {
     }
 
     private static String hint(String key) {
-        return key == null || key.length() < 8 ? null : "••••" + key.substring(key.length() - 4);
+        return GeminiClient.keyHint(key);
     }
 }
