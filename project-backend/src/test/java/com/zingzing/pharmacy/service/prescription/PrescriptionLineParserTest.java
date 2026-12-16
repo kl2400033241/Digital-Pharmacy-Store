@@ -43,6 +43,25 @@ class PrescriptionLineParserTest {
     }
 
     @Test
+    void derivesCourseDosesFromScheduleAndDuration() {
+        ParsedLine amox = PrescriptionLineParser.parse("C. Amox 500 1-1-1 x5d");
+        assertThat(amox.name()).isEqualTo("Amox");
+        assertThat(amox.strength()).isEqualTo("500 mg");
+        assertThat(amox.quantityGiven()).isFalse();
+        assertThat(PrescriptionLineParser.totalDoses(amox.dosage(), amox.duration())).isEqualTo(15);
+        assertThat(PrescriptionLineParser.totalDoses("0-0-1", "5 days")).isEqualTo(5);
+        assertThat(PrescriptionLineParser.totalDoses("bd", "1 week")).isEqualTo(14);
+        assertThat(PrescriptionLineParser.totalDoses("once weekly", "4 weeks")).isEqualTo(4);
+        assertThat(PrescriptionLineParser.totalDoses("tds", "1 month")).isEqualTo(90);
+        assertThat(PrescriptionLineParser.totalDoses("1-0-1, sos", "5 days")).isNull();     // as needed
+        assertThat(PrescriptionLineParser.totalDoses("1-0-1", null)).isNull();
+        assertThat(PrescriptionLineParser.totalDoses(null, "5 days")).isNull();
+        ParsedLine ors = PrescriptionLineParser.parse("ORS x2");
+        assertThat(ors.quantity()).isEqualTo(2);
+        assertThat(ors.quantityGiven()).isTrue();
+    }
+
+    @Test
     void skipsHeadersSignaturesAndNoise() {
         List<ParsedLine> lines = PrescriptionLineParser.parseAll(List.of(
                 "Dr. A. Sharma MBBS, MD", "Reg. No 12345", "Patient: Ravi Kumar  Age: 42", "Date: 12/12/2026",

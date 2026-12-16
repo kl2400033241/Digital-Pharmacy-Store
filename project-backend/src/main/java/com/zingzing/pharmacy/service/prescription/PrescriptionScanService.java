@@ -32,6 +32,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Reads a prescription photo and matches every prescribed medicine against the live catalog.
@@ -119,7 +121,7 @@ public class PrescriptionScanService {
         }
         boolean fellBack = key != null && extraction == null;
         if (extraction == null) {
-            extraction = localOcr(image, mime, notices);
+            extraction = localOcr(image, mime, notices, key != null);
         }
 
         List<ScanItem> items = new ArrayList<>();
@@ -164,7 +166,7 @@ public class PrescriptionScanService {
     // ---------- extraction ----------
 
     private record Candidate(String line, String name, String strength, int quantity, String dosage, String duration,
-                             Double confidence) {
+                             Double confidence, boolean quantityGiven) {
         String query() {
             return strength == null || strength.isBlank() ? name : name + " " + strength;
         }
@@ -190,9 +192,11 @@ public class PrescriptionScanService {
                     if (name.isEmpty()) {
                         continue;
                     }
-                    candidates.add(new Candidate(text(item, "line"), name, text(item, "strength"),
-                            Math.max(1, Math.min(50, item.path("quantity").asInt(1))), text(item, "dosage"),
-                            text(item, "duration"), item.hasNonNull("confidence") ? item.get("confidence").asDouble() : null));
+                    int qty = Math.max(1, Math.min(50, item.path("quantity").asInt(1)));
+                    // Models tend to answer 1 when the line gives no count; only a larger number is treated as stated.
+                    candidates.add(new Candidate(text(item, "line"), name, text(item, "strength"), qty, text(item, "dosage"),
+                            text(item, "duration"), item.hasNonNull("confidence") ? item.get("confidence").asDouble() : null,
+                            qty > 1));
                 }
                 if (!json.path("legible").asBoolean(true) && candidates.isEmpty()) {
                     notices.add(new Notice("warning", "ILLEGIBLE", "The prescription could not be read clearly."));
@@ -216,19 +220,24 @@ public class PrescriptionScanService {
         return null;
     }
 
-    private Extraction localOcr(byte[] image, String mime, List<Notice> notices) {
+    private Extraction localOcr(byte[] image, String mime, List<Notice> notices, boolean visionTried) {
         long t0 = System.nanoTime();
         OcrEngine.OcrResult result = ocr.extract(image, mime);
         long ms = (System.nanoTime() - t0) / 1_000_000;
         List<Candidate> candidates = new ArrayList<>();
         for (ParsedLine p : PrescriptionLineParser.parseAll(result.lines())) {
-            candidates.add(new Candidate(p.line(), p.name(), p.strength(), p.quantity(), p.dosage(), p.duration(), null));
+            candidates.add(new Candidate(p.line(), p.name(), p.strength(), p.quantity(), p.dosage(), p.duration(), null,
+                    p.quantityGiven()));
         }
         List<ScanItem> unreadable = new ArrayList<>();
         if (!result.available()) {
-            notices.add(new Notice("warning", "OCR_UNAVAILABLE", "Fallback Mode: local text recognition is not installed "
-                    + "on the server and no AI key is active, so this prescription needs manual review. "
-                    + "Add an AI key in AI Engine Settings for handwriting recognition."));
+            notices.add(new Notice("warning", "OCR_UNAVAILABLE", visionTried
+                    ? "Fallback Mode: AI handwriting recognition did not succeed and local text recognition is not "
+                            + "installed on the server, so this prescription needs manual review. Add the medicines "
+                            + "from the catalog, or try again once the AI key works."
+                    : "Fallback Mode: local text recognition is not installed on the server and no AI key is active, "
+                            + "so this prescription needs manual review. Add an AI key in AI Engine Settings for "
+                            + "handwriting recognition."));
             unreadable.add(new ScanItem(null, null, null, 0, 0, null, null, null, ItemStatus.UNRECOGNIZED,
                     "Prescription image could not be transcribed automatically", null, List.of()));
         } else if (result.error() != null && candidates.isEmpty()) {
@@ -260,6 +269,7 @@ public class PrescriptionScanService {
                     ItemStatus.AMBIGUOUS, "Several medicines match: choose one", match.best(), options);
         }
         MedicineDto m = match.best();
+        requested = packsFor(c, m, requested);
         if (m.stockQuantity() <= 0) {
             return new ScanItem(c.line(), c.name(), c.strength(), requested, 0, c.dosage(), c.duration(), c.confidence(),
                     ItemStatus.OUT_OF_STOCK, "Out of stock", m, List.of());
@@ -270,6 +280,35 @@ public class PrescriptionScanService {
         }
         return new ScanItem(c.line(), c.name(), c.strength(), requested, requested, c.dosage(), c.duration(),
                 c.confidence(), ItemStatus.ADDED, null, m, List.of());
+    }
+
+    private static final Pattern PACK_SIZE = Pattern.compile(
+            "(?i)\\b(?:strip|pack|bottle|box|blister|tube)\\s+of\\s+(\\d{1,3})\\s*(tablets?|capsules?|softgels?|tabs?|caps?)?");
+    private static final int DEFAULT_STRIP = 10;
+
+    /**
+     * Packs to add. A stated count ("x2", "Qty 3") is used as is. Otherwise, for tablets and capsules,
+     * the course ("1-1-1 x5d" = 15 doses) is divided by the pack size from the catalog description
+     * ("Strip of 10 capsules"), rounding up; a strip of 10 is assumed when the description has none.
+     */
+    static int packsFor(Candidate c, MedicineDto m, int fallback) {
+        if (c.quantityGiven()) {
+            return fallback;
+        }
+        Integer doses = PrescriptionLineParser.totalDoses(c.dosage(), c.duration());
+        if (doses == null) {
+            return fallback;
+        }
+        String form = m.dosageForm() == null ? "" : m.dosageForm().toLowerCase(Locale.ROOT);
+        Matcher pack = PACK_SIZE.matcher(m.description() == null ? "" : m.description());
+        boolean packFound = pack.find();
+        boolean solid = form.matches(".*(tablet|capsule|softgel|caplet).*")
+                || (packFound && pack.group(2) != null);
+        if (!solid) {
+            return fallback;
+        }
+        int perPack = packFound ? Math.max(1, Integer.parseInt(pack.group(1))) : DEFAULT_STRIP;
+        return Math.max(1, Math.min(50, (doses + perPack - 1) / perPack));
     }
 
     private List<String> labels(String name) {

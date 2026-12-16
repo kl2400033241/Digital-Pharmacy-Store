@@ -321,6 +321,37 @@ class PrescriptionScanIntegrationTest {
     }
 
     @Test
+    void indianShorthandPrescriptionIsMatchedWithQuantities() throws Exception {
+        when(ocr.extract(any(), any())).thenReturn(new OcrEngine.OcrResult(true, List.of(
+                "Dr. A. Sample, MBBS - City Clinic", "Rx",
+                "C. Amox 500 1-1-1 x5d", "T. PCM 650 1-0-1 sos", "T. Cet 10 0-0-1 x5d", "ORS x2"), "test-ocr", null));
+        String token = customer();
+        JsonNode res = scan(token, PNG);
+
+        assertThat(res.path("items").size()).isEqualTo(4);
+        JsonNode amox = item(res, "Amox");                 // "Amox" + 500 -> Amoxicillin 500 mg (Rx)
+        assertThat(amox.path("medicine").path("name").asText()).isEqualTo("Amoxicillin");
+        assertThat(amox.path("status").asText()).isEqualTo("ADDED");
+        assertThat(amox.path("medicine").path("strength").asText()).isEqualTo("500 mg");
+        assertThat(amox.path("quantity").asInt()).isEqualTo(2);  // 1-1-1 x 5 days = 15 capsules = 2 strips of 10
+        assertThat(amox.path("dosage").asText()).isEqualTo("1-1-1");
+        JsonNode pcm = item(res, "PCM");                 // PCM alias
+        assertThat(pcm.path("medicine").path("name").asText()).isEqualTo("Paracetamol");
+        assertThat(pcm.path("medicine").path("strength").asText()).isEqualTo("650 mg");
+        assertThat(pcm.path("quantity").asInt()).isEqualTo(1);   // SOS: as needed, one strip
+        JsonNode cet = item(res, "Cet");                  // "Cet" alias, not Levocetirizine
+        assertThat(cet.path("medicine").path("name").asText()).isEqualTo("Cetirizine");
+        assertThat(cet.path("status").asText()).isEqualTo("ADDED");
+        assertThat(cet.path("medicine").path("strength").asText()).isEqualTo("10 mg");
+        assertThat(cet.path("quantity").asInt()).isEqualTo(1);   // 0-0-1 x 5 days = 5 tablets = 1 strip
+        JsonNode ors = item(res, "ORS");
+        assertThat(ors.path("quantity").asInt()).isEqualTo(2);   // stated count wins
+        assertThat(res.path("addedCount").asInt()).isEqualTo(4);
+        assertThat(res.path("prescriptionRequired").asBoolean()).isTrue();
+        assertThat(res.path("prescriptionReference").asText()).startsWith("RX-");
+    }
+
+    @Test
     void rejectedKeyFallsBackToOcrAndRaisesAnAuthAlert() throws Exception {
         when(ocr.extract(any(), any())).thenReturn(new OcrEngine.OcrResult(true, List.of("Omeprazole 20 mg BD"), "test", null));
         String token = customer();

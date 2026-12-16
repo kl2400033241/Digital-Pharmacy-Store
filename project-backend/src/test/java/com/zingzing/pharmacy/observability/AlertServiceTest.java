@@ -82,6 +82,15 @@ class AlertServiceTest {
     }
 
     @Test
+    void providerFailuresDoNotRaiseQualityAlerts() {
+        call("gemini-3.5-flash-lite", LlmTask.PRESCRIPTION_SCAN, 300, LlmStatus.AUTH_ERROR, 0, 0);
+        call("gemini-3.1-flash-lite", LlmTask.PRESCRIPTION_SCAN, 300, LlmStatus.PARSE_ERROR, 0, 0);
+        assertThat(alerts.active()).noneMatch(a -> a.type().equals("QUALITY"));
+        call(LlmTelemetryService.BUILT_IN, LlmTask.PRESCRIPTION_SCAN, 20, LlmStatus.FALLBACK, 0, 1);
+        assertThat(alerts.active()).anyMatch(a -> a.type().equals("QUALITY"));
+    }
+
+    @Test
     void acknowledgedAlertsOpenAFreshAlertAfterTheCooldown() {
         call("gemini-3.8-flash", LlmTask.SEARCH, 6200, LlmStatus.SUCCESS, 1, 0);
         AlertDto latency = alerts.active().get(0);

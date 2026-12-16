@@ -48,6 +48,17 @@ public class MedicineMatcher {
             Map.entry("multivit", "multivitamin"),
             Map.entry("vit", "vitamin"),
             Map.entry("pcm", "paracetamol"),
+            // Prescription shorthand for generics doctors abbreviate (whole words only).
+            Map.entry("cet", "cetirizine"),
+            Map.entry("cetriz", "cetirizine"),
+            Map.entry("levocet", "levocetirizine"),
+            Map.entry("amox", "amoxicillin"),
+            Map.entry("amoxy", "amoxicillin"),
+            Map.entry("azithro", "azithromycin"),
+            Map.entry("atorva", "atorvastatin"),
+            Map.entry("amlo", "amlodipine"),
+            Map.entry("ibu", "ibuprofen"),
+            Map.entry("diclo", "diclofenac"),
             Map.entry("acetaminophen", "paracetamol"),
             Map.entry("cough medicine", "cough syrup"));
     private static final List<Map.Entry<Pattern, String>> ALIAS_PATTERNS = ALIASES.entrySet().stream()

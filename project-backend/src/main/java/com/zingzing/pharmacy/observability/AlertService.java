@@ -118,7 +118,8 @@ public class AlertService {
                     model + " took " + call.latencyMs() + " ms on " + task + " (threshold " + latencyThreshold() + " ms).");
         }
         boolean qualityTask = call.task() == LlmTask.PRESCRIPTION_SCAN || call.task() == LlmTask.ORDER_PREVIEW;
-        if (qualityTask && call.matchedItems() == 0
+        // A provider failure (rejected key, 429, bad reply) has its own alerts; it says nothing about match quality.
+        if (qualityTask && !call.status().isProviderFailure() && call.matchedItems() == 0
                 && (call.unresolvedItems() > 0 || call.task() == LlmTask.PRESCRIPTION_SCAN)) {
             raise(Type.QUALITY, "warning", model, task,
                     (call.task() == LlmTask.PRESCRIPTION_SCAN ? "A prescription scan" : "An order request")
