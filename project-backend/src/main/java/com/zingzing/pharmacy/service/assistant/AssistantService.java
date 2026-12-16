@@ -74,10 +74,12 @@ public class AssistantService {
         String source = s.apiKey() != null ? "SESSION" : key != null ? "ENVIRONMENT" : "NONE";
         String model = keys.preferredModel(s);
         List<ModelOption> models = GeminiClient.MODELS.stream().map(m -> new ModelOption(m, GeminiClient.label(m))).toList();
-        return new StatusResponse(key != null ? ENGINE_GEMINI : ENGINE_FALLBACK, model, GeminiClient.label(model), source,
+        GeminiKeyResolver.Rejection rejection = keys.rejection(key);
+        boolean usable = key != null && rejection == null;
+        return new StatusResponse(usable ? ENGINE_GEMINI : ENGINE_FALLBACK, model, GeminiClient.label(model), source,
                 key != null, GeminiClient.keyHint(key), models, s.lastEngine(), s.lastModel(), !principal.isAdmin(),
-                principal.isAdmin(), !principal.isAdmin(), key != null ? "GEMINI_VISION" : "LOCAL_OCR",
-                tools.defaultSuggestions(principal));
+                principal.isAdmin(), !principal.isAdmin(), usable ? "GEMINI_VISION" : "LOCAL_OCR",
+                tools.defaultSuggestions(principal), rejection == null ? null : rejection.message());
     }
 
     public StatusResponse updateSettings(SettingsRequest request, AppUserPrincipal principal) {
@@ -97,6 +99,7 @@ public class AssistantService {
                 throw ApiException.badRequest("That doesn't look like a Google AI Studio API key. Keys start with \"AIza\" or \"AQ.\".");
             }
             s.apiKey(key);
+            keys.clearRejection(key);   // saving a key again means "try it now", even one refused earlier
         }
         return status(principal);
     }
@@ -120,7 +123,13 @@ public class AssistantService {
         LlmTask expectedTask = LlmTask.forTool(intent.tool());
         String key = keys.activeKey(session);
         String fallbackReason = null;
-        if (key != null) {
+        GeminiKeyResolver.Rejection rejection = keys.rejection(key);
+        if (rejection != null) {
+            // Google already refused this key: answer at once instead of waiting for the same 401 again.
+            notices.add(new Notice("danger", "KEY_REJECTED", rejection.message()));
+            fallbackReason = "KEY_REJECTED (" + (rejection.reason() == null ? "auth" : rejection.reason())
+                    + ", Gemini skipped)";
+        } else if (key != null) {
             try {
                 ModelTurn turn = callModels(key, keys.preferredModel(session), text, session, principal, expectedTask);
                 notices.addAll(turn.notices());
@@ -244,7 +253,9 @@ public class AssistantService {
                     log.info("Assistant model {} attempt {} failed with status {} ({})", model, attempt + 1,
                             e.status(), e.reason());
                     if (e.keyRejected()) {
-                        throw new EngineUnavailable(new Notice("danger", "KEY_REJECTED", rejectionMessage(e)));
+                        String message = rejectionMessage(e);
+                        keys.markRejected(key, e.reason(), message);
+                        throw new EngineUnavailable(new Notice("danger", "KEY_REJECTED", message));
                     }
                     if (!e.retryable()) {
                         break; // e.g. 404 model not available: try the next model
@@ -263,7 +274,7 @@ public class AssistantService {
     }
 
     /** Actionable explanation of why Google refused the key, based on its error reason. */
-    static String rejectionMessage(GeminiException e) {
+    public static String rejectionMessage(GeminiException e) {
         String fallback = " The built-in assistant is answering meanwhile.";
         String reason = e.reason() == null ? "" : e.reason();
         return switch (reason) {

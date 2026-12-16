@@ -45,7 +45,7 @@ public final class AssistantDtos {
     public record StatusResponse(String engine, String model, String modelLabel, String keySource, boolean keyActive,
                                  String keyHint, List<ModelOption> models, String lastEngine, String lastModel,
                                  boolean orderingEnabled, boolean analyticsAvailable, boolean prescriptionScanEnabled,
-                                 String prescriptionEngine, List<String> suggestions) {
+                                 String prescriptionEngine, List<String> suggestions, String keyProblem) {
     }
 
     /** apiKey: stored only in server memory for the caller's session. clearKey: forget it. */

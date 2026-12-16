@@ -98,6 +98,12 @@ export default function AssistantSettings({ status, onClose, onSaved }) {
               <i className={`bi ${reveal ? 'bi-eye-slash' : 'bi-eye'}`} />
             </button>
           </div>
+          {status?.keyProblem && (
+            <div className="za-notice za-notice-danger mt-2" role="alert">
+              <i className="bi bi-key" /> <b>{status.keySource === 'SESSION' ? 'Your session key' : 'The server key'} was rejected.</b>{' '}
+              {status.keyProblem} {status.keySource !== 'SESSION' && 'You can paste a working key here to use it for your session.'}
+            </div>
+          )}
           <div id="za-api-key-help" className={`za-hint ${keyInvalid ? 'text-danger' : ''}`}>
             Accepts both AI Studio key formats: <code>AQ.…</code> (current) and <code>AIza…</code> (legacy).
           </div>

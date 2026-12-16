@@ -51,6 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class PrescriptionScanIntegrationTest {
 
     static final AtomicReference<String> LAST_BODY = new AtomicReference<>("");
+    static final java.util.concurrent.atomic.AtomicInteger BAD_KEY_HITS = new java.util.concurrent.atomic.AtomicInteger();
     static final String VISION_JSON = """
             {"legible":true,"doctor":"Dr. R. Rao","date":"14/12/2026","notes":"Review after 5 days",
              "items":[
@@ -72,6 +73,7 @@ class PrescriptionScanIntegrationTest {
                 String text;
                 ObjectMapper m = new ObjectMapper();
                 if (key != null && key.startsWith("AQ.Bad")) {
+                    BAD_KEY_HITS.incrementAndGet();
                     status = 401;
                     text = null;
                 } else if (key != null && key.startsWith("AIzaJunk")) {
@@ -364,6 +366,26 @@ class PrescriptionScanIntegrationTest {
         assertThat(alerts.active()).anyMatch(a -> a.type().equals("AUTH_KEY_REJECTED"));
         var fallback = telemetry.recent(LlmTelemetryService.BUILT_IN, null, null, 1).get(0);
         assertThat(fallback.status().name()).isEqualTo("FALLBACK");
+        assertThat(fallback.reason()).contains("KEY_REJECTED");
+        int hits = BAD_KEY_HITS.get();
+        assertThat(hits).isPositive();
+
+        // The refusal is remembered: the next scan goes straight to OCR without calling Google again.
+        JsonNode again = scan(token, PNG);
+        assertThat(BAD_KEY_HITS.get()).isEqualTo(hits);
+        assertThat(again.path("engine").asText()).isEqualTo("LOCAL_OCR");
+        assertThat(notice(again, "KEY_REJECTED")).isTrue();
+        assertThat(item(again, "Omeprazole").path("status").asText()).isEqualTo("ADDED");
+        call(get("/api/assistant/status"), token, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.engine").value("FALLBACK"))
+                .andExpect(jsonPath("$.prescriptionEngine").value("LOCAL_OCR"))
+                .andExpect(jsonPath("$.keyActive").value(true))
+                .andExpect(jsonPath("$.keyProblem").value(org.hamcrest.Matchers.containsString("ACCESS_TOKEN_TYPE_UNSUPPORTED")));
+
+        // Saving the key again means "try it now": Google is asked once more.
+        call(put("/api/assistant/settings"), token, Map.of("apiKey", "AQ.Bad" + "x".repeat(47))).andExpect(status().isOk());
+        scan(token, PNG);
+        assertThat(BAD_KEY_HITS.get()).isEqualTo(hits + 1);
     }
 
     @Test

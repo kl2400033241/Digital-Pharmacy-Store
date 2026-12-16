@@ -50,6 +50,7 @@ class AssistantApiIntegrationTest {
      */
     static final AtomicReference<String> MODE = new AtomicReference<>("ALL_429");
     static final AtomicReference<Map<String, String>> LAST_AUTH = new AtomicReference<>(Map.of());
+    static final java.util.concurrent.atomic.AtomicInteger BAD_KEY_HITS = new java.util.concurrent.atomic.AtomicInteger();
     static final HttpServer GEMINI = startStub();
 
     static HttpServer startStub() {
@@ -65,6 +66,7 @@ class AssistantApiIntegrationTest {
                 int status;
                 String body;
                 if (key != null && key.startsWith("AQ.Bad")) {
+                    BAD_KEY_HITS.incrementAndGet();
                     status = 401;
                     body = "{\"error\":{\"code\":401,\"message\":\"API key not valid. Please pass a valid API key.\","
                             + "\"status\":\"UNAUTHENTICATED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\","
@@ -629,6 +631,17 @@ class AssistantApiIntegrationTest {
                 .contains("Generative Language API");
         assertThat(hasNotice(res, "RATE_LIMIT")).isFalse();
         assertThat(card(res, "orderPreview").path("canConfirm").asBoolean()).isTrue();
+
+        // The next message skips Gemini entirely (no second 401 round trip) and still works in Fallback Mode.
+        int hits = BAD_KEY_HITS.get();
+        JsonNode next = chat(token, "Is Paracetamol in stock?");
+        assertThat(BAD_KEY_HITS.get()).isEqualTo(hits);
+        assertThat(next.path("engine").asText()).isEqualTo("FALLBACK");
+        assertThat(notice(next, "KEY_REJECTED")).contains("ACCESS_TOKEN_TYPE_UNSUPPORTED");
+        assertThat(next.path("reply").asText()).containsIgnoringCase("paracetamol");
+        call(get("/api/assistant/status"), token, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.engine").value("FALLBACK"))
+                .andExpect(jsonPath("$.keyProblem").value(org.hamcrest.Matchers.containsString("Google AI Studio")));
     }
 
     private String notice(JsonNode response, String code) {
