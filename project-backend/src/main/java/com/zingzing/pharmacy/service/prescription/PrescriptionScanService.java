@@ -31,6 +31,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.regex.Matcher;
@@ -77,6 +78,10 @@ public class PrescriptionScanService {
     private final MeterRegistry meters;
     private final JsonNode schema;
     private final long maxBytes;
+    /** All vision attempts of one scan together (GEMINI_VISION_BUDGET_SECONDS). */
+    private final Duration visionBudget;
+    /** A model is not started with less time than this left in the budget. */
+    static final Duration MIN_ATTEMPT = Duration.ofSeconds(5);
 
     public PrescriptionScanService(GeminiClient gemini, GeminiKeyResolver keys, OcrEngine ocr, MedicineMatcher matcher,
                                    PrescriptionStore store, LlmTelemetryService telemetry, MeterRegistry meters,
@@ -89,6 +94,9 @@ public class PrescriptionScanService {
         this.telemetry = telemetry;
         this.meters = meters;
         this.maxBytes = properties.prescriptions() == null ? 8L * 1024 * 1024 : properties.prescriptions().maxBytes();
+        int budget = properties.assistant() == null || properties.assistant().visionBudgetSeconds() <= 0
+                ? 90 : properties.assistant().visionBudgetSeconds();
+        this.visionBudget = Duration.ofSeconds(Math.max(1, budget));
         try {
             this.schema = mapper.readTree("""
                     {"type":"OBJECT","properties":{
@@ -167,9 +175,9 @@ public class PrescriptionScanService {
                 notices, call.id(), (System.nanoTime() - t0) / 1_000_000);
     }
 
-    /** Why vision was not used, from the notices it left: KEY_REJECTED or VISION_UNAVAILABLE. */
+    /** Why vision was not used, from the notices it left: KEY_REJECTED, VISION_TIMEOUT or VISION_UNAVAILABLE. */
     private static String fallbackCause(List<Notice> notices) {
-        return notices.stream().map(Notice::code).filter(c -> c.equals("KEY_REJECTED") || c.equals("VISION_UNAVAILABLE"))
+        return notices.stream().map(Notice::code).filter(c -> c.equals("KEY_REJECTED") || c.equals("VISION_TIMEOUT") || c.equals("VISION_UNAVAILABLE"))
                 .findFirst().orElse("VISION_FAILED");
     }
 
@@ -197,10 +205,33 @@ public class PrescriptionScanService {
         List<String> chain = new ArrayList<>();
         chain.add(preferred);
         GeminiClient.MODELS.stream().filter(m -> !m.equals(preferred)).forEach(chain::add);
+
+        // One budget for every attempt of this scan, so slow models cannot stack full waits (3 x 60 s).
+        // After a timeout at most one more model is tried: a slow image is usually slow everywhere.
+        Duration perCall = gemini.visionTimeout();
+        Duration minAttempt = Duration.ofMillis(Math.min(MIN_ATTEMPT.toMillis(), perCall.toMillis()));
+        long deadline = System.nanoTime() + visionBudget.toNanos();
+        boolean timedOut = false;
+        boolean rateLimited = false;
+        boolean budgetSpent = false;
+        int attemptsLeftAfterTimeout = 1;
+        int attempts = 0;
         for (String model : chain) {
+            Duration left = Duration.ofNanos(deadline - System.nanoTime());
+            // The first model always runs (capped by the budget); later ones need a worthwhile slice of it.
+            if (left.isNegative() || left.isZero() || (attempts > 0 && left.compareTo(minAttempt) < 0)) {
+                budgetSpent = true;
+                log.info("Vision budget of {} s spent; skipping {}", visionBudget.toSeconds(), model);
+                break;
+            }
+            if (timedOut && attemptsLeftAfterTimeout-- <= 0) {
+                break;
+            }
+            Duration limit = left.compareTo(perCall) < 0 ? left : perCall;
+            attempts++;
             long t0 = System.nanoTime();
             try {
-                JsonNode json = gemini.extractFromImage(key, model, INSTRUCTION, image, mime, schema);
+                JsonNode json = gemini.extractFromImage(key, model, INSTRUCTION, image, mime, schema, limit);
                 long ms = (System.nanoTime() - t0) / 1_000_000;
                 List<Candidate> candidates = new ArrayList<>();
                 for (JsonNode item : json.path("items")) {
@@ -222,17 +253,26 @@ public class PrescriptionScanService {
             } catch (GeminiException e) {
                 long ms = (System.nanoTime() - t0) / 1_000_000;
                 telemetry.record(model, LlmTask.PRESCRIPTION_SCAN, ms, e.telemetryStatus(), 0, 0,
-                        "HTTP " + e.status() + (e.reason() != null ? " " + e.reason() : "") + ": " + e.getMessage());
+                        e.status() == 0 ? e.getMessage()
+                                : "HTTP " + e.status() + (e.reason() != null ? " " + e.reason() : "") + ": " + e.getMessage());
+                timedOut |= e.timedOut();
+                rateLimited |= e.status() == 429 || e.status() == 503;
                 if (e.keyRejected()) {
                     keys.markRejected(key, e.reason(), AssistantService.rejectionMessage(e));
                     notices.add(new Notice("danger", "KEY_REJECTED", KEY_REJECTED_MESSAGE));
                     return null;
                 }
-                // 429, 5xx, 404 or an unreadable reply: try the next model.
+                // Timeout, 429, 5xx, 404 or an unreadable reply: try the next model (within the limits above).
             }
         }
-        notices.add(new Notice("warning", "VISION_UNAVAILABLE",
-                "AI handwriting recognition is busy right now, so the prescription was read with local OCR."));
+        if (timedOut || budgetSpent) {
+            notices.add(new Notice("warning", "VISION_TIMEOUT", "AI handwriting recognition timed out, so the "
+                    + "prescription was read with local OCR. Try again, or upload a closer, well-lit photo."));
+        } else {
+            notices.add(new Notice("warning", "VISION_UNAVAILABLE", rateLimited
+                    ? "AI handwriting recognition is busy right now (rate limited), so the prescription was read with local OCR."
+                    : "AI handwriting recognition could not read this image, so the prescription was read with local OCR."));
+        }
         return null;
     }
 

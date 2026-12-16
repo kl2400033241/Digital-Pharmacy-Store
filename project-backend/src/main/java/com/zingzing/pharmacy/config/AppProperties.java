@@ -16,8 +16,13 @@ public record AppProperties(Security security, Seed seed, Assistant assistant, P
     }
 
     /** Pharmacy assistant. The API key only ever comes from the environment or a user's in-memory session. */
+    /**
+     * requestTimeoutSeconds limits each text / chat call. visionTimeoutSeconds limits each prescription
+     * image call, which takes much longer; visionBudgetSeconds caps all vision attempts of one scan together.
+     */
     public record Assistant(String geminiApiKey, String geminiModel, String geminiBaseUrl,
-                            int requestTimeoutSeconds, int maxRetries, int sessionIdleMinutes) {
+                            int requestTimeoutSeconds, int maxRetries, int sessionIdleMinutes,
+                            int visionTimeoutSeconds, int visionBudgetSeconds) {
     }
 
     /**

@@ -12,6 +12,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -70,6 +71,9 @@ public class GeminiClient {
      * machine-readable error reason (e.g. API_KEY_INVALID, ACCESS_TOKEN_TYPE_UNSUPPORTED,
      * SERVICE_DISABLED) when the response carried one.
      */
+    public static final String REASON_TIMEOUT = "TIMEOUT";
+    public static final String REASON_NETWORK = "NETWORK_ERROR";
+
     public static class GeminiException extends RuntimeException {
         private final int status;
         private final Duration retryAfter;
@@ -90,6 +94,8 @@ public class GeminiClient {
         public Duration retryAfter() { return retryAfter; }
         public String reason() { return reason; }
         public boolean retryable() { return status == 429 || status == 0 || status >= 500; }
+        /** No answer in time: the request limit, the scan budget, or a 504 from Google. */
+        public boolean timedOut() { return REASON_TIMEOUT.equals(reason) || status == 504; }
         public boolean keyRejected() {
             return status == 401 || status == 403
                     || (status == 400 && getMessage() != null && getMessage().toLowerCase().contains("api key"));
@@ -100,6 +106,12 @@ public class GeminiClient {
             if (keyRejected()) {
                 return com.zingzing.pharmacy.observability.LlmStatus.AUTH_ERROR;
             }
+            if (timedOut()) {
+                return com.zingzing.pharmacy.observability.LlmStatus.TIMEOUT;
+            }
+            if (status == 0) {
+                return com.zingzing.pharmacy.observability.LlmStatus.NETWORK_ERROR;
+            }
             return status == 429 || status == 503 ? com.zingzing.pharmacy.observability.LlmStatus.RATE_LIMITED
                     : com.zingzing.pharmacy.observability.LlmStatus.PARSE_ERROR;
         }
@@ -109,6 +121,7 @@ public class GeminiClient {
     private final HttpClient http;
     private final String baseUrl;
     private final Duration timeout;
+    private final Duration visionTimeout;
 
     public GeminiClient(ObjectMapper mapper, AppProperties properties) {
         this.mapper = mapper;
@@ -117,6 +130,8 @@ public class GeminiClient {
                 ? "https://generativelanguage.googleapis.com" : cfg.geminiBaseUrl().trim();
         this.baseUrl = base.replaceAll("/+$", "");
         this.timeout = Duration.ofSeconds(Math.max(5, cfg == null ? 20 : cfg.requestTimeoutSeconds()));
+        int vision = cfg == null || cfg.visionTimeoutSeconds() <= 0 ? 60 : cfg.visionTimeoutSeconds();
+        this.visionTimeout = Duration.ofSeconds(Math.max(1, vision));
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     }
 
@@ -141,7 +156,7 @@ public class GeminiClient {
             body.putObject("toolConfig").putObject("functionCallingConfig").put("mode", "AUTO");
         }
         body.putObject("generationConfig").put("temperature", 0.2).put("maxOutputTokens", 400);
-        return toResult(send(apiKey, model, body));
+        return toResult(send(apiKey, model, body, timeout));
     }
 
     /**
@@ -151,6 +166,20 @@ public class GeminiClient {
      */
     public JsonNode extractFromImage(String apiKey, String model, String instruction, byte[] image, String mimeType,
                                      JsonNode responseSchema) {
+        return extractFromImage(apiKey, model, instruction, image, mimeType, responseSchema, visionTimeout);
+    }
+
+    /** Per-call limit for image requests (GEMINI_VISION_TIMEOUT_SECONDS). */
+    public Duration visionTimeout() {
+        return visionTimeout;
+    }
+
+    /**
+     * As above, waiting at most callTimeout (the scanner passes what is left of its budget
+     * when that is less than the vision timeout).
+     */
+    public JsonNode extractFromImage(String apiKey, String model, String instruction, byte[] image, String mimeType,
+                                     JsonNode responseSchema, Duration callTimeout) {
         if (model == null || !MODEL_ID.matcher(model).matches()) {
             throw new GeminiException(400, "Unsupported model id", null);
         }
@@ -161,7 +190,8 @@ public class GeminiClient {
         parts.addObject().put("text", instruction);
         body.putObject("generationConfig").put("temperature", 0.1).put("maxOutputTokens", 2048)
                 .put("responseMimeType", "application/json").set("responseSchema", responseSchema);
-        Result result = toResult(send(apiKey, model, body));
+        Duration limit = callTimeout == null || callTimeout.isNegative() || callTimeout.isZero() ? visionTimeout : callTimeout;
+        Result result = toResult(send(apiKey, model, body, limit));
         String text = result.text() == null ? "" : result.text().trim();
         if (text.startsWith("```")) {
             text = text.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("\\s*```$", "");
@@ -177,11 +207,11 @@ public class GeminiClient {
         }
     }
 
-    private JsonNode send(String apiKey, String model, ObjectNode body) {
+    private JsonNode send(String apiKey, String model, ObjectNode body, Duration callTimeout) {
         HttpRequest request;
         try {
             request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1beta/models/" + model + ":generateContent"))
-                    .timeout(timeout)
+                    .timeout(callTimeout)
                     .header("Content-Type", "application/json")
                     .header("x-goog-api-key", apiKey)
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body), StandardCharsets.UTF_8))
@@ -193,8 +223,11 @@ public class GeminiClient {
         HttpResponse<String> response;
         try {
             response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (HttpTimeoutException e) {
+            throw new GeminiException(0, "Timed out after " + callTimeout.toSeconds() + " s waiting for " + model, null,
+                    REASON_TIMEOUT);
         } catch (IOException e) {
-            throw new GeminiException(0, "Network error: " + e.getClass().getSimpleName(), null);
+            throw new GeminiException(0, "Network error: " + e.getClass().getSimpleName(), null, REASON_NETWORK);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new GeminiException(0, "Interrupted", null);

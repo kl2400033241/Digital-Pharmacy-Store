@@ -75,6 +75,9 @@ app:
     gemini-model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
     gemini-base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
     request-timeout-seconds: ${GEMINI_TIMEOUT_SECONDS:20}
+    # Prescription image calls: per attempt, and for all attempts of one scan together.
+    vision-timeout-seconds: ${GEMINI_VISION_TIMEOUT_SECONDS:60}
+    vision-budget-seconds: ${GEMINI_VISION_BUDGET_SECONDS:90}
     max-retries: ${GEMINI_MAX_RETRIES:2}
     session-idle-minutes: ${ASSISTANT_SESSION_IDLE_MINUTES:480}
   # Prescription scanning: Gemini vision when a key is active, local OCR + catalog matcher otherwise.

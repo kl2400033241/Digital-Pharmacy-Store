@@ -2,9 +2,12 @@ import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { useCart } from '../context/CartContext';
+import { resizeForUpload } from '../utils/image';
 
 const ACCEPT = 'image/jpeg,image/png,image/webp';
 const MAX_BYTES = 8 * 1024 * 1024;
+// Larger originals are not even decoded (memory); anything up to this is shrunk before upload.
+const MAX_SOURCE_BYTES = 40 * 1024 * 1024;
 export const LAST_SCAN_KEY = 'zzp.lastScan';
 
 /**
@@ -31,14 +34,21 @@ export default function PrescriptionUpload({ className = 'btn btn-outline-brand'
       fail('Please choose a JPG, PNG or WEBP image of the prescription.');
       return;
     }
-    if (file.size > MAX_BYTES) {
-      fail('That image is larger than 8 MB. Please upload a smaller photo.');
+    if (file.size > MAX_SOURCE_BYTES) {
+      fail('That image is too large. Please upload a photo under 40 MB.');
       return;
     }
     setProgress(0);
-    setPhase('Uploading');
+    setPhase('Preparing image');
     try {
-      const scan = await api.scanPrescription(file, (pct) => {
+      // Phone photos are shrunk to about 1600 px on the longest side: faster upload and AI reading.
+      const { file: upload } = await resizeForUpload(file);
+      if (upload.size > MAX_BYTES) {
+        fail('That image is larger than 8 MB even after resizing. Please upload a smaller photo.');
+        return;
+      }
+      setPhase('Uploading');
+      const scan = await api.scanPrescription(upload, (pct) => {
         setProgress(pct);
         if (pct >= 100) setPhase('Reading prescription');
       });
@@ -76,7 +86,8 @@ export default function PrescriptionUpload({ className = 'btn btn-outline-brand'
               <div className={`progress-bar ${progress >= 100 ? 'progress-bar-striped progress-bar-animated' : ''}`} style={{ width: `${Math.max(progress, 4)}%` }} />
             </div>
             <small className="text-muted">
-              {progress >= 100 ? 'Matching medicines against the catalog' : `${progress}% uploaded`}
+              {phase === 'Preparing image' ? 'Resizing the photo for a faster scan'
+                : progress >= 100 ? 'Matching medicines against the catalog' : `${progress}% uploaded`}
             </small>
           </div>
         </div>

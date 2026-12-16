@@ -52,6 +52,7 @@ class PrescriptionScanIntegrationTest {
 
     static final AtomicReference<String> LAST_BODY = new AtomicReference<>("");
     static final java.util.concurrent.atomic.AtomicInteger BAD_KEY_HITS = new java.util.concurrent.atomic.AtomicInteger();
+    static final java.util.concurrent.atomic.AtomicInteger SLOW_HITS = new java.util.concurrent.atomic.AtomicInteger();
     static final String VISION_JSON = """
             {"legible":true,"doctor":"Dr. R. Rao","date":"14/12/2026","notes":"Review after 5 days",
              "items":[
@@ -69,6 +70,14 @@ class PrescriptionScanIntegrationTest {
             server.createContext("/v1beta/models/", exchange -> {
                 String key = exchange.getRequestHeaders().getFirst("x-goog-api-key");
                 LAST_BODY.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                if (key != null && key.startsWith("AIzaSlow")) {
+                    SLOW_HITS.incrementAndGet();
+                    try {
+                        Thread.sleep(4_000);   // longer than the 1 s vision limit configured below
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 int status = 200;
                 String text;
                 ObjectMapper m = new ObjectMapper();
@@ -91,6 +100,7 @@ class PrescriptionScanIntegrationTest {
                     os.write(bytes);
                 }
             });
+            server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
             server.start();
             return server;
         } catch (IOException e) {
@@ -111,6 +121,8 @@ class PrescriptionScanIntegrationTest {
         registry.add("app.seed.user-password", () -> "Usr" + UUID.randomUUID());
         registry.add("app.assistant.gemini-api-key", () -> "");
         registry.add("app.assistant.gemini-base-url", () -> "http://127.0.0.1:" + GEMINI.getAddress().getPort());
+        registry.add("app.assistant.vision-timeout-seconds", () -> "1");
+        registry.add("app.assistant.vision-budget-seconds", () -> "30");
     }
 
     @Autowired
@@ -351,6 +363,36 @@ class PrescriptionScanIntegrationTest {
         assertThat(res.path("addedCount").asInt()).isEqualTo(4);
         assertThat(res.path("prescriptionRequired").asBoolean()).isTrue();
         assertThat(res.path("prescriptionReference").asText()).startsWith("RX-");
+    }
+
+    @Test
+    void slowVisionTimesOutHonestlyWithoutStackingEveryModel() throws Exception {
+        when(ocr.extract(any(), any())).thenReturn(new OcrEngine.OcrResult(true, List.of("Cetirizine 10 mg x 2"), "test", null));
+        String token = customer();
+        call(put("/api/assistant/settings"), token, Map.of("apiKey", key("AIzaSlow"))).andExpect(status().isOk());
+        int before = SLOW_HITS.get();
+
+        long t0 = System.nanoTime();
+        JsonNode res = scan(token, PNG);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+
+        // Real HTTP: each call stops at the 1 s vision limit (not the 20 s chat limit), and only one more
+        // model is tried after the first timeout, so the scan answers in about 2 s instead of 3 x 4 s.
+        assertThat(SLOW_HITS.get() - before).isEqualTo(2);
+        assertThat(ms).isLessThan(3_500);
+        assertThat(res.path("engine").asText()).isEqualTo("LOCAL_OCR");
+        assertThat(notice(res, "VISION_TIMEOUT")).isTrue();
+        assertThat(notice(res, "VISION_UNAVAILABLE")).isFalse();
+        assertThat(res.toString()).contains("timed out").doesNotContain("busy right now");
+        assertThat(item(res, "Cetirizine").path("status").asText()).isEqualTo("ADDED");   // OCR fallback still works
+
+        var calls = telemetry.recent(null, null, com.zingzing.pharmacy.observability.LlmTask.PRESCRIPTION_SCAN, 3);
+        assertThat(calls.get(0).model()).isEqualTo(LlmTelemetryService.BUILT_IN);
+        assertThat(calls.get(0).reason()).contains("VISION_TIMEOUT");
+        assertThat(calls.subList(1, 3)).allSatisfy(c -> {
+            assertThat(c.status().name()).isEqualTo("TIMEOUT");
+            assertThat(c.reason()).startsWith("Timed out after");
+        });
     }
 
     @Test

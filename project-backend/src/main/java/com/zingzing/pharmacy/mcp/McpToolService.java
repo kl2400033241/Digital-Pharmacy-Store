@@ -115,7 +115,7 @@ public class McpToolService {
                   "inputSchema":{"type":"object","properties":{
                     "recent_calls":{"type":"integer","minimum":0,"maximum":100,"default":20},
                     "model":{"type":"string","description":"Filter recent calls by model id"},
-                    "status":{"type":"string","enum":["SUCCESS","FALLBACK","RATE_LIMITED","AUTH_ERROR","PARSE_ERROR","LOW_CONFIDENCE"]}},
+                    "status":{"type":"string","enum":["SUCCESS","FALLBACK","RATE_LIMITED","AUTH_ERROR","PARSE_ERROR","TIMEOUT","NETWORK_ERROR","LOW_CONFIDENCE"]}},
                    "additionalProperties":false},
                   "annotations":{"readOnlyHint":true,"openWorldHint":false}}
                 ]""";

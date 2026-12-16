@@ -3,9 +3,9 @@ import { api } from '../../api/client';
 import { AlertMessage, EmptyState, PageLoader } from '../../components/Feedback';
 import { formatDateTime } from '../../utils/format';
 
-const STATUSES = ['SUCCESS', 'FALLBACK', 'RATE_LIMITED', 'AUTH_ERROR', 'PARSE_ERROR', 'LOW_CONFIDENCE'];
+const STATUSES = ['SUCCESS', 'FALLBACK', 'RATE_LIMITED', 'AUTH_ERROR', 'PARSE_ERROR', 'TIMEOUT', 'NETWORK_ERROR', 'LOW_CONFIDENCE'];
 const STATUS_TONE = {
-  SUCCESS: 'success', FALLBACK: 'info', RATE_LIMITED: 'warning', AUTH_ERROR: 'danger', PARSE_ERROR: 'danger', LOW_CONFIDENCE: 'warning',
+  SUCCESS: 'success', FALLBACK: 'info', RATE_LIMITED: 'warning', AUTH_ERROR: 'danger', PARSE_ERROR: 'danger', TIMEOUT: 'warning', NETWORK_ERROR: 'danger', LOW_CONFIDENCE: 'warning',
 };
 const pct = (v) => `${(Number(v || 0) * 100).toFixed(0)}%`;
 const taskLabel = (t) => (t ? t.replaceAll('_', ' ') : '-');

@@ -12,10 +12,15 @@ public enum LlmStatus {
     AUTH_ERROR,
     /** The provider answered but the response was unusable (bad JSON, empty, non-retryable error). */
     PARSE_ERROR,
+    /** No answer within the request time limit (or the scan's overall time budget). */
+    TIMEOUT,
+    /** The provider could not be reached (connection refused or reset, DNS, TLS). */
+    NETWORK_ERROR,
     /** The engine answered but matched nothing it was asked about. */
     LOW_CONFIDENCE;
 
     public boolean isProviderFailure() {
-        return this == RATE_LIMITED || this == AUTH_ERROR || this == PARSE_ERROR;
+        return this == RATE_LIMITED || this == AUTH_ERROR || this == PARSE_ERROR || this == TIMEOUT
+                || this == NETWORK_ERROR;
     }
 }
