@@ -124,6 +124,8 @@ class AssistantApiIntegrationTest {
     OrderRepository orderRepository;
     @Autowired
     TransactionTemplate tx;
+    @Autowired
+    org.springframework.context.ApplicationContext context;
 
     // ---------- helpers ----------
 
@@ -403,28 +405,101 @@ class AssistantApiIntegrationTest {
     }
 
     @Test
-    void adminAnalyticsAreRoleRestrictedAndReportRunnerAvailability() throws Exception {
+    void adminAnalyticsRunNativelyInTheAssistantAndAreRoleRestricted() throws Exception {
         String user = freshCustomer();
         String admin = adminToken();
 
-        call(get("/api/admin/mpi/runtime"), user, null).andExpect(status().isForbidden());
-        call(post("/api/admin/mpi/jobs"), user, Map.of("job", "INVENTORY")).andExpect(status().isForbidden());
+        JsonNode inventory = chat(admin, "Run inventory audit");
+        JsonNode report = card(inventory, "inventoryReport");
+        assertThat(report.path("activeSkus").asInt()).isEqualTo(
+                (int) medicineRepository.findAll().stream().filter(Medicine::isActive).count());
+        assertThat(report.path("outOfStock").asInt()).isGreaterThanOrEqualTo(1);       // Atorvastatin is seeded at 0
+        assertThat(report.path("restockSuggestions").toString()).contains("Atorvastatin");
+        assertThat(report.path("byCategory").size()).isGreaterThan(3);
+        assertThat(inventory.path("reply").asText()).contains("active SKUs").contains("restock");
 
-        // The h2 profile disables the runner: the endpoint says so instead of failing obscurely.
-        call(get("/api/admin/mpi/runtime"), admin, null)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.available").value(false))
-                .andExpect(jsonPath("$.maxRanks").value(8));
-        call(post("/api/admin/mpi/jobs"), admin, Map.of("job", "INVENTORY", "ranks", 99)).andExpect(status().isBadRequest());
-        call(post("/api/admin/mpi/jobs"), admin, Map.of("job", "INVENTORY", "ranks", 2)).andExpect(status().isServiceUnavailable());
+        JsonNode sales = card(chat(admin, "show sales analytics"), "salesReport");
+        assertThat(sales.path("orders").asLong()).isEqualTo(orderRepository.count());
+        assertThat(sales.path("topSellers").size()).isGreaterThan(0);
 
-        JsonNode adminChat = chat(admin, "Run MPI inventory audit");
-        assertThat(hasNotice(adminChat, "SERVICE_UNAVAILABLE")).isTrue();
-        JsonNode userChat = chat(user, "run batch analytics");
-        assertThat(userChat.path("cards").toString()).doesNotContain("mpiReport");
+        JsonNode rec = card(chat(admin, "run stock reconciliation"), "reconciliationReport");
+        assertThat(rec.path("consistent").asBoolean()).as(rec.toString()).isTrue();
+        assertThat(rec.path("checked").path("orders").asLong()).isEqualTo(orderRepository.count());
+
+        JsonNode llm = chat(admin, "Show LLM metrics & alerts");
+        assertThat(card(llm, "llmInsights").path("models").isArray()).isTrue();
+
+        // Customers never get admin reports, and the REST endpoints are admin-only.
+        JsonNode userChat = chat(user, "run inventory audit");
+        assertThat(userChat.path("cards").toString()).doesNotContain("inventoryReport");
+        call(get("/api/admin/analytics/inventory"), user, null).andExpect(status().isForbidden());
+        call(get("/api/admin/analytics/sales"), admin, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.revenue").exists());
+        call(get("/api/admin/analytics/reconciliation"), admin, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.consistent").value(true));
 
         JsonNode adminOrder = chat(admin, "order 2 Paracetamol");
         assertThat(adminOrder.path("cards").toString()).doesNotContain("orderPreview");
+    }
+
+    @Test
+    void mpiRunnerIsGoneFromEndpointsBeansAndAssistant() throws Exception {
+        String admin = adminToken();
+        call(get("/api/admin/mpi/runtime"), admin, null).andExpect(status().isNotFound());
+        call(post("/api/admin/mpi/jobs"), admin, Map.of("job", "INVENTORY")).andExpect(status().is4xxClientError());
+        for (String cls : List.of("com.zingzing.pharmacy.service.MpiBatchService",
+                "com.zingzing.pharmacy.controller.MpiController", "com.zingzing.pharmacy.dto.MpiDtos")) {
+            assertThat(classExists(cls)).as(cls).isFalse();
+        }
+        assertThat(context.containsBean("mpiBatchService")).isFalse();
+        assertThat(context.containsBean("mpiController")).isFalse();
+        assertThat(context.containsBean("pharmacyAnalyticsService")).isTrue();
+
+        call(get("/api/assistant/status"), admin, null).andExpect(jsonPath("$.mpiAvailable").doesNotExist())
+                .andExpect(jsonPath("$.analyticsAvailable").value(true));
+        JsonNode res = chat(admin, "Run MPI inventory audit");
+        assertThat(res.toString()).doesNotContain("mpiReport").doesNotContain("MPI_FAILED");
+    }
+
+    private static boolean classExists(String name) {
+        try {
+            Class.forName(name);
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
+    @Test
+    void chatRepliesAreRecordedInTelemetryAndCanBeRated() throws Exception {
+        String user = freshCustomer();
+        JsonNode res = chat(user, "Order 2 Paracetamol");
+        String callId = res.path("telemetryId").asText();
+        assertThat(callId).isNotBlank();
+
+        call(post("/api/assistant/feedback"), user, Map.of("callId", callId, "rating", "down", "comment", "wrong pack size"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.feedback").value("down"))
+                .andExpect(jsonPath("$.model").value("built-in-fallback"))
+                .andExpect(jsonPath("$.task").value("order_preview"));
+        call(post("/api/assistant/feedback"), user, Map.of("callId", "nope", "rating", "down")).andExpect(status().isNotFound());
+        call(post("/api/assistant/feedback"), user, Map.of("callId", callId, "rating", "meh")).andExpect(status().isBadRequest());
+
+        // The thumbs-down shows up for admins as a quality alert they can acknowledge.
+        String admin = adminToken();
+        String alerts = call(get("/api/admin/alerts"), admin, null).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode quality = null;
+        for (JsonNode a : json.readTree(alerts)) {
+            if (a.path("type").asText().equals("QUALITY") && a.path("message").asText().contains("wrong pack size")) {
+                quality = a;
+            }
+        }
+        assertThat(quality).as(alerts).isNotNull();
+        call(post("/api/admin/alerts/" + quality.path("id").asText() + "/acknowledge"), admin, null)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.acknowledged").value(true));
+        call(post("/api/admin/alerts/" + quality.path("id").asText() + "/acknowledge"), user, null)
+                .andExpect(status().isForbidden());
     }
 
     @Test

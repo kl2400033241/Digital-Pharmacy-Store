@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { AssistantCard } from './AssistantCards';
 import AssistantSettings from './AssistantSettings';
+import PrescriptionUpload from '../PrescriptionUpload';
 
 const MAX_STORED = 40;
 const storageKey = (userId) => `zzp.assistant.${userId}`;
@@ -68,7 +69,7 @@ export default function AssistantWidget() {
     setBusy(true);
     try {
       const res = await api.assistantChat(message);
-      push({ role: 'assistant', text: res.reply, cards: res.cards, notices: res.notices, suggestions: res.suggestions, engine: res.engine, model: res.model });
+      push({ role: 'assistant', text: res.reply, cards: res.cards, notices: res.notices, suggestions: res.suggestions, engine: res.engine, model: res.model, telemetryId: res.telemetryId });
       setStatus((s) => (s ? { ...s, lastEngine: res.engine, lastModel: res.model } : s));
     } catch (err) {
       push({ role: 'assistant', text: err.message, notices: [{ level: 'danger', code: 'ERROR', message: err.status === 429 ? 'Too many requests. Please wait a moment.' : 'The request did not complete.' }] });
@@ -81,6 +82,13 @@ export default function AssistantWidget() {
   const onOrderPlaced = (res) => push({ role: 'assistant', text: res.reply, cards: res.cards, notices: res.notices, suggestions: res.suggestions, engine: 'ACTION' });
   const onPreviewClosed = (text) => push({ role: 'assistant', text, engine: 'ACTION' });
 
+  const rate = (msg, rating) => {
+    setMessages((list) => list.map((m) => (m.id === msg.id ? { ...m, rating } : m)));
+    api.assistantFeedback(msg.telemetryId, rating).catch(() => {
+      setMessages((list) => list.map((m) => (m.id === msg.id ? { ...m, rating: undefined } : m)));
+    });
+  };
+
   const clear = () => {
     setMessages([]);
     api.assistantClearHistory().catch(() => {});
@@ -92,7 +100,7 @@ export default function AssistantWidget() {
   const pillTone = !status ? 'secondary' : engineLive && !lastWasFallback ? 'live' : 'fallback';
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
   const chips = (messages.length ? lastAssistant?.suggestions : null) || status?.suggestions
-    || (isAdmin ? ['Run MPI inventory audit', 'Show sales analytics'] : ['Check medicine stock', 'Order medicines', 'Track my latest order', 'Reorder last prescription']);
+    || (isAdmin ? ['Run inventory audit', 'Show sales analytics', 'Run stock reconciliation', 'Show LLM metrics & alerts'] : ['Check medicine stock', 'Order medicines', 'Track my latest order', 'Reorder last prescription']);
 
   return (
     <>
@@ -136,8 +144,8 @@ export default function AssistantWidget() {
                 <h3 className="h6 mb-1">Hi {user.fullName?.split(' ')[0] || 'there'}, how can I help?</h3>
                 <p className="mb-0">
                   {isAdmin
-                    ? 'Check stock, track any order, or run parallel MPI inventory, sales and reconciliation reports.'
-                    : 'Check medicine availability and prices, order with one confirmation, track deliveries or reorder your last order.'}
+                    ? 'Check stock, track any order, run inventory, sales and reconciliation reports, or review LLM metrics and alerts.'
+                    : 'Check medicine availability and prices, order with one confirmation, upload a prescription, track deliveries or reorder your last order.'}
                 </p>
               </div>
             )}
@@ -153,7 +161,19 @@ export default function AssistantWidget() {
                   <AssistantCard key={i} card={c} onOrderPlaced={onOrderPlaced} onPreviewClosed={onPreviewClosed} />
                 ))}
                 {m.role === 'assistant' && m.engine && m.engine !== 'ACTION' && (
-                  <div className="za-meta">{m.engine === 'GEMINI' ? `Gemini · ${m.model}` : 'Built-in assistant'}</div>
+                  <div className="za-meta">
+                    <span>{m.engine === 'GEMINI' ? `Gemini · ${m.model}` : 'Built-in assistant'}</span>
+                    {m.telemetryId && (
+                      <span className="za-rate" role="group" aria-label="Rate this reply">
+                        {['up', 'down'].map((r) => (
+                          <button key={r} type="button" className={m.rating === r ? 'active' : ''} disabled={!!m.rating}
+                            onClick={() => rate(m, r)} aria-label={r === 'up' ? 'Helpful' : 'Not helpful'} title={r === 'up' ? 'Helpful' : 'Not helpful'}>
+                            <i className={`bi bi-hand-thumbs-${r}${m.rating === r ? '-fill' : ''}`} />
+                          </button>
+                        ))}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             ))}
@@ -171,6 +191,15 @@ export default function AssistantWidget() {
           </div>
 
           <form className="za-input" onSubmit={(e) => { e.preventDefault(); send(); }}>
+            {!isAdmin && status?.prescriptionScanEnabled !== false && (
+              <PrescriptionUpload compact className="za-upload" label="Upload Prescription"
+                onScanned={(scan) => {
+                  const review = scan.reviewCount ? `, ${scan.reviewCount} need review` : '';
+                  push({ role: 'assistant', engine: 'ACTION', text: `Prescription scanned: ${scan.addedCount} item(s) added to your cart${review}.` });
+                  setOpen(false);
+                }}
+                onError={(message) => push({ role: 'assistant', text: message, notices: [{ level: 'warning', code: 'SCAN', message: 'The prescription could not be scanned.' }] })} />
+            )}
             <textarea
               ref={inputRef}
               rows={1}

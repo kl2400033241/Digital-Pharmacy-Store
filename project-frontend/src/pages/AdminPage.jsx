@@ -5,11 +5,13 @@ import { formatCurrency } from '../utils/format';
 import MedicinesTab from './admin/MedicinesTab';
 import OrdersTab from './admin/OrdersTab';
 import UsersTab from './admin/UsersTab';
+import ObservabilityTab from './admin/ObservabilityTab';
 
 const TABS = [
   { id: 'medicines', label: 'Medicines & Stock', icon: 'bi-capsule' },
   { id: 'orders', label: 'Orders & Tracking', icon: 'bi-truck' },
   { id: 'users', label: 'Users', icon: 'bi-people' },
+  { id: 'observability', label: 'Observability & LLM Insights', icon: 'bi-activity' },
 ];
 
 export default function AdminPage() {
@@ -66,6 +68,7 @@ export default function AdminPage() {
         {tab === 'medicines' && <MedicinesTab onChanged={loadStats} />}
         {tab === 'orders' && <OrdersTab onChanged={loadStats} />}
         {tab === 'users' && <UsersTab onChanged={loadStats} />}
+        {tab === 'observability' && <ObservabilityTab />}
       </div>
     </div>
   );

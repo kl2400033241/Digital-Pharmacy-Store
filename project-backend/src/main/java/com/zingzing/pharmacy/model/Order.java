@@ -43,6 +43,10 @@ public class Order {
 
     private Instant paidAt;
 
+    /** Reference of the uploaded prescription that came with this order (Rx checkout), if any. */
+    @Column(length = 40)
+    private String prescriptionReference;
+
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal subtotal;
 
@@ -118,6 +122,8 @@ public class Order {
     public String getPaymentDetail() { return paymentDetail; }
     public void setPaymentDetail(String paymentDetail) { this.paymentDetail = paymentDetail; }
     public Instant getPaidAt() { return paidAt; }
+    public String getPrescriptionReference() { return prescriptionReference; }
+    public void setPrescriptionReference(String prescriptionReference) { this.prescriptionReference = prescriptionReference; }
     public void setPaidAt(Instant paidAt) { this.paidAt = paidAt; }
     public BigDecimal getSubtotal() { return subtotal; }
     public void setSubtotal(BigDecimal subtotal) { this.subtotal = subtotal; }

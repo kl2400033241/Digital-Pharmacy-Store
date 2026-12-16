@@ -5,8 +5,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.zingzing.pharmacy.dto.AssistantDtos.*;
 import com.zingzing.pharmacy.dto.MedicineDtos.MedicineDto;
-import com.zingzing.pharmacy.dto.MpiDtos.MpiJob;
-import com.zingzing.pharmacy.dto.MpiDtos.MpiRunDto;
+import com.zingzing.pharmacy.dto.AnalyticsDtos.InventoryReport;
+import com.zingzing.pharmacy.dto.AnalyticsDtos.ReconciliationReport;
+import com.zingzing.pharmacy.dto.AnalyticsDtos.RestockSuggestion;
+import com.zingzing.pharmacy.dto.AnalyticsDtos.SalesReport;
+import com.zingzing.pharmacy.dto.ObservabilityDtos.ModelStats;
+import com.zingzing.pharmacy.dto.ObservabilityDtos.TelemetrySummary;
 import com.zingzing.pharmacy.dto.OrderDtos.OrderDto;
 import com.zingzing.pharmacy.dto.OrderDtos.OrderItemDto;
 import com.zingzing.pharmacy.dto.OrderSummaryDto;
@@ -15,7 +19,8 @@ import com.zingzing.pharmacy.model.User;
 import com.zingzing.pharmacy.repository.UserRepository;
 import com.zingzing.pharmacy.security.AppUserPrincipal;
 import com.zingzing.pharmacy.service.MedicineService;
-import com.zingzing.pharmacy.service.MpiBatchService;
+import com.zingzing.pharmacy.observability.LlmTelemetryService;
+import com.zingzing.pharmacy.service.analytics.PharmacyAnalyticsService;
 import com.zingzing.pharmacy.service.OrderService;
 import com.zingzing.pharmacy.service.assistant.AssistantSessionStore.PendingOrder;
 import com.zingzing.pharmacy.service.assistant.AssistantSessionStore.Session;
@@ -39,7 +44,16 @@ import java.util.*;
 @Component
 public class AssistantToolExecutor {
 
-    public record ToolOutcome(String reply, List<Card> cards, List<Notice> notices, List<String> suggestions) {
+    /**
+     * A tool result. matched / unresolved count the medicines the request named that
+     * were found in the catalog or not; they feed the per-model mistake analytics.
+     */
+    public record ToolOutcome(String reply, List<Card> cards, List<Notice> notices, List<String> suggestions,
+                              int matched, int unresolved) {
+        public ToolOutcome(String reply, List<Card> cards, List<Notice> notices, List<String> suggestions) {
+            this(reply, cards, notices, suggestions, 0, 0);
+        }
+
         static ToolOutcome text(String reply, List<String> suggestions) {
             return new ToolOutcome(reply, List.of(), List.of(), suggestions);
         }
@@ -71,21 +85,24 @@ public class AssistantToolExecutor {
     private final MedicineService medicineService;
     private final OrderService orderService;
     private final UserRepository userRepository;
-    private final MpiBatchService mpiBatchService;
+    private final PharmacyAnalyticsService analytics;
+    private final LlmTelemetryService telemetry;
     private final ObjectMapper mapper;
     private final ArrayNode userTools;
     private final ArrayNode adminTools;
 
     public AssistantToolExecutor(MedicineMatcher matcher, MedicineService medicineService, OrderService orderService,
-                                 UserRepository userRepository, MpiBatchService mpiBatchService, ObjectMapper mapper) {
+                                 UserRepository userRepository, PharmacyAnalyticsService analytics,
+                                 LlmTelemetryService telemetry, ObjectMapper mapper) {
         this.matcher = matcher;
         this.medicineService = medicineService;
         this.orderService = orderService;
         this.userRepository = userRepository;
-        this.mpiBatchService = mpiBatchService;
+        this.analytics = analytics;
+        this.telemetry = telemetry;
         this.mapper = mapper;
         this.userTools = declarations(SEARCH, PREVIEW, TRACK, REORDER);
-        this.adminTools = declarations(SEARCH, TRACK, ANALYTICS);
+        this.adminTools = declarations(SEARCH, TRACK, INVENTORY, SALES, RECONCILE, LLM_INSIGHTS);
     }
 
     // ---------- compact function declarations (kept small to save tokens) ----------
@@ -104,9 +121,14 @@ public class AssistantToolExecutor {
     private static final String REORDER = """
             {"name":"reorder_last_order","description":"Preview reordering the customer's last order (or a given one) at current prices and stock.",
              "parameters":{"type":"OBJECT","properties":{"tracking_number":{"type":"STRING"}}}}""";
-    private static final String ANALYTICS = """
-            {"name":"run_batch_analytics","description":"Run the parallel MPI database job: inventory (stock health, low stock, reorder forecast), analytics (orders, revenue, top sellers, turnaround), reconcile (consistency checks) or all.",
-             "parameters":{"type":"OBJECT","properties":{"job":{"type":"STRING","enum":["inventory","analytics","reconcile","all"]}},"required":["job"]}}""";
+    private static final String INVENTORY = """
+            {"name":"inventory_audit","description":"Inventory valuation by category, stock health (in/low/out of stock) and restock suggestions from recent demand."}""";
+    private static final String SALES = """
+            {"name":"sales_analytics","description":"Orders and revenue by status, payment status and method, top sellers and fulfilment times."}""";
+    private static final String RECONCILE = """
+            {"name":"stock_reconciliation","description":"Consistency checks across orders, items, totals, status history and stock, plus units committed to open orders."}""";
+    private static final String LLM_INSIGHTS = """
+            {"name":"llm_insights","description":"Assistant model performance: per-model success, fallback and latency, mistakes and active alerts."}""";
 
     private ArrayNode declarations(String... json) {
         ArrayNode array = mapper.createArrayNode();
@@ -134,7 +156,10 @@ public class AssistantToolExecutor {
                 case "preview_order" -> previewOrder(a, principal, session);
                 case "track_orders" -> track(a, principal);
                 case "reorder_last_order" -> reorder(a, principal, session);
-                case "run_batch_analytics" -> analytics(a, principal);
+                case "inventory_audit" -> inventoryAudit(principal);
+                case "sales_analytics" -> salesAnalytics(principal);
+                case "stock_reconciliation" -> reconciliation(principal);
+                case "llm_insights" -> llmInsights(principal);
                 default -> help(principal);
             };
         } catch (ApiException e) {
@@ -146,14 +171,14 @@ public class AssistantToolExecutor {
 
     public ToolOutcome help(AppUserPrincipal principal) {
         String reply = principal.isAdmin()
-                ? "I can check medicine stock, track any order and run the parallel MPI inventory, sales and reconciliation jobs. What would you like?"
+                ? "I can check medicine stock, track any order, audit inventory, show sales analytics, reconcile stock and show LLM metrics and alerts. What would you like?"
                 : "I can check medicine availability and prices, prepare an order for you to confirm, track your orders and reorder your last order. What would you like?";
         return ToolOutcome.text(reply, defaultSuggestions(principal));
     }
 
     public List<String> defaultSuggestions(AppUserPrincipal principal) {
         return principal.isAdmin()
-                ? List.of("Run MPI inventory audit", "Show sales analytics", "Check low stock forecast", "Track latest order")
+                ? List.of("Run inventory audit", "Show sales analytics", "Run stock reconciliation", "Show LLM metrics & alerts")
                 : List.of("Check medicine stock", "Order 2 Paracetamol and 1 Vitamin D3", "Track my latest order",
                 "Reorder last prescription");
     }
@@ -168,7 +193,7 @@ public class AssistantToolExecutor {
         if (found.isEmpty()) {
             return new ToolOutcome("I couldn't find \"" + query + "\" in our catalog. Try the medicine name, its salt or a category.",
                     List.of(), List.of(new Notice("info", "NOT_FOUND", "No catalog match for \"" + query + "\".")),
-                    List.of("Check medicine stock", "Show pain relief medicines"));
+                    List.of("Check medicine stock", "Show pain relief medicines"), 0, query.isBlank() ? 0 : 1);
         }
         List<Notice> notices = new ArrayList<>();
         if (found.stream().anyMatch(MedicineDto::prescriptionRequired)) {
@@ -192,8 +217,8 @@ public class AssistantToolExecutor {
         if (!principal.isAdmin() && first.stockQuantity() > 0) {
             suggestions.add("Order 1 " + first.name());
         }
-        suggestions.add(principal.isAdmin() ? "Run MPI inventory audit" : "Track my latest order");
-        return new ToolOutcome(reply, List.of(new Card("medicines", found)), notices, suggestions);
+        suggestions.add(principal.isAdmin() ? "Run inventory audit" : "Track my latest order");
+        return new ToolOutcome(reply, List.of(new Card("medicines", found)), notices, suggestions, 1, 0);
     }
 
     private static String describe(MedicineDto m) {
@@ -360,13 +385,14 @@ public class AssistantToolExecutor {
             reply = "I couldn't prepare an order: " + String.join("; ", blockers) + ".";
         }
         return new ToolOutcome(reply, List.of(new Card("orderPreview", preview)), notices,
-                canConfirm ? List.of("Track my latest order") : List.of("Check medicine stock"));
+                canConfirm ? List.of("Track my latest order") : List.of("Check medicine stock"),
+                medicines.size(), unresolved.size());
     }
 
     private ToolOutcome adminCannotOrder() {
-        return new ToolOutcome("Orders are placed from customer accounts. As an admin I can search stock, track any order or run the MPI batch analytics.",
+        return new ToolOutcome("Orders are placed from customer accounts. As an admin I can search stock, track any order or run inventory, sales and reconciliation reports.",
                 List.of(), List.of(new Notice("info", "FORBIDDEN", "Ordering is available to customer accounts only.")),
-                List.of("Run MPI inventory audit", "Track latest order"));
+                List.of("Run inventory audit", "Track latest order"));
     }
 
     // ---------- tracking ----------
@@ -398,51 +424,88 @@ public class AssistantToolExecutor {
         return new ToolOutcome(reply, List.of(new Card("orderTracking", o)), List.of(), List.of("Show my recent orders"));
     }
 
-    // ---------- MPI analytics (admin) ----------
+    // ---------- admin analytics (native JPA queries) ----------
 
-    private ToolOutcome analytics(JsonNode a, AppUserPrincipal principal) {
+    private ToolOutcome adminOnly(AppUserPrincipal principal) {
+        return new ToolOutcome("Inventory, sales and reconciliation reports are available to pharmacy admins only.", List.of(),
+                List.of(new Notice("warning", "FORBIDDEN", "Admin access is required for analytics.")),
+                defaultSuggestions(principal));
+    }
+
+    private ToolOutcome inventoryAudit(AppUserPrincipal principal) {
         if (!principal.isAdmin()) {
-            return new ToolOutcome("Batch analytics are available to pharmacy admins only.", List.of(),
-                    List.of(new Notice("warning", "FORBIDDEN", "Admin access is required for MPI batch jobs.")),
-                    defaultSuggestions(principal));
+            return adminOnly(principal);
         }
-        MpiJob job = MpiJob.parse(a.path("job").asText("all"));
-        MpiRunDto run = mpiBatchService.run(job, null, principal.getUsername());
+        InventoryReport r = analytics.inventory();
+        StringBuilder reply = new StringBuilder().append(r.activeSkus()).append(" active SKUs (")
+                .append(r.units()).append(" units) worth ").append(rupees(r.valuation())).append("; ")
+                .append(r.lowStock()).append(" low and ").append(r.outOfStock()).append(" out of stock. ");
+        List<RestockSuggestion> restock = r.restockSuggestions();
+        if (restock.isEmpty()) {
+            reply.append("No restock needed right now.");
+        } else {
+            RestockSuggestion top = restock.get(0);
+            reply.append(restock.size()).append(" restock suggestion").append(restock.size() == 1 ? "" : "s")
+                    .append("; most urgent: ").append(top.name()).append(" (order ").append(top.recommendedQty()).append(").");
+        }
         List<Notice> notices = new ArrayList<>();
-        if (!run.ok()) {
-            String err = run.error() != null ? run.error() : "One or more ranks failed; see the rank telemetry.";
-            notices.add(new Notice("danger", "MPI_FAILED", err));
-            return new ToolOutcome("The MPI batch job did not complete: " + err, List.of(new Card("mpiReport", run)),
-                    notices, List.of("Run MPI inventory audit"));
+        if (r.outOfStock() > 0) {
+            notices.add(new Notice("warning", "OUT_OF_STOCK", r.outOfStock() + " SKU(s) are out of stock."));
         }
-        StringBuilder reply = new StringBuilder("Done: ").append(run.ranks()).append(" MPI ranks processed the job in ")
-                .append(Math.round(run.workerElapsedMs() == null ? run.wallTimeMs() : run.workerElapsedMs())).append(" ms. ");
-        JsonNode results = run.results();
-        JsonNode inv = results.path("inventory");
-        if (!inv.isMissingNode()) {
-            reply.append(inv.path("activeSkus").asInt()).append(" active SKUs worth ")
-                    .append(rupees(new BigDecimal(inv.path("valuation").asText("0")))).append("; ")
-                    .append(inv.path("lowStock").asInt()).append(" low and ").append(inv.path("outOfStock").asInt())
-                    .append(" out of stock, ").append(inv.path("reorderRecommendations").size()).append(" reorder suggestion(s). ");
-            if (inv.path("outOfStock").asInt() > 0) {
-                notices.add(new Notice("warning", "OUT_OF_STOCK", inv.path("outOfStock").asInt() + " SKU(s) are out of stock."));
-            }
+        return new ToolOutcome(reply.toString(), List.of(new Card("inventoryReport", r)), notices,
+                List.of("Show sales analytics", "Run stock reconciliation", "Show LLM metrics & alerts"));
+    }
+
+    private ToolOutcome salesAnalytics(AppUserPrincipal principal) {
+        if (!principal.isAdmin()) {
+            return adminOnly(principal);
         }
-        JsonNode an = results.path("analytics");
-        if (!an.isMissingNode()) {
-            reply.append(an.path("orders").asInt()).append(" orders, revenue ")
-                    .append(rupees(new BigDecimal(an.path("revenue").asText("0")))).append(". ");
+        SalesReport r = analytics.sales();
+        String reply = r.orders() + " orders, revenue " + rupees(r.revenue()) + " (average " + rupees(r.averageOrderValue())
+                + "); " + r.ordersLast30Days() + " in the last 30 days." + (r.topSellers().isEmpty() ? ""
+                : " Top seller: " + r.topSellers().get(0).name() + " (" + r.topSellers().get(0).units() + " units).");
+        return new ToolOutcome(reply, List.of(new Card("salesReport", r)), List.of(),
+                List.of("Run inventory audit", "Run stock reconciliation", "Show LLM metrics & alerts"));
+    }
+
+    private ToolOutcome reconciliation(AppUserPrincipal principal) {
+        if (!principal.isAdmin()) {
+            return adminOnly(principal);
         }
-        JsonNode rec = results.path("reconciliation");
-        if (!rec.isMissingNode()) {
-            int issues = rec.path("issueCount").asInt();
-            reply.append(issues == 0 ? "Reconciliation found no inconsistencies." : "Reconciliation found " + issues + " issue(s).");
-            if (issues > 0) {
-                notices.add(new Notice("warning", "RECONCILIATION", issues + " consistency issue(s) need review."));
-            }
+        ReconciliationReport r = analytics.reconcile();
+        String scope = "Checked " + r.checked().getOrDefault("orders", 0L) + " orders, "
+                + r.checked().getOrDefault("orderItems", 0L) + " items and " + r.checked().getOrDefault("medicines", 0L)
+                + " medicines: ";
+        List<Notice> notices = new ArrayList<>();
+        if (!r.consistent()) {
+            notices.add(new Notice("warning", "RECONCILIATION", r.issueCount() + " consistency issue(s) need review."));
         }
-        return new ToolOutcome(reply.toString().trim(), List.of(new Card("mpiReport", run)), notices,
-                List.of("Show sales analytics", "Run stock reconciliation", "Check low stock forecast"));
+        return new ToolOutcome(scope + (r.consistent() ? "no inconsistencies found." : r.issueCount() + " issue(s) found."),
+                List.of(new Card("reconciliationReport", r)), notices,
+                List.of("Run inventory audit", "Show sales analytics", "Show LLM metrics & alerts"));
+    }
+
+    private ToolOutcome llmInsights(AppUserPrincipal principal) {
+        if (!principal.isAdmin()) {
+            return new ToolOutcome("LLM metrics and alerts are available to pharmacy admins only.", List.of(),
+                    List.of(new Notice("warning", "FORBIDDEN", "Admin access is required.")), defaultSuggestions(principal));
+        }
+        TelemetrySummary s = telemetry.summary();
+        StringBuilder reply = new StringBuilder().append(s.recordedCalls()).append(" assistant call")
+                .append(s.recordedCalls() == 1 ? "" : "s").append(" recorded across ").append(s.models().size())
+                .append(" engine").append(s.models().size() == 1 ? "" : "s").append(". ");
+        s.models().stream().filter(m -> !LlmTelemetryService.BUILT_IN.equals(m.model()))
+                .max(Comparator.comparingDouble(ModelStats::successRate))
+                .ifPresent(m -> reply.append("Most reliable model: ").append(m.label()).append(" (")
+                        .append(Math.round(m.successRate() * 100)).append("% success, ").append(Math.round(m.avgLatencyMs()))
+                        .append(" ms avg). "));
+        reply.append(s.activeAlerts().isEmpty() ? "No active alerts."
+                : s.activeAlerts().size() + " active alert" + (s.activeAlerts().size() == 1 ? "" : "s") + ".");
+        List<Notice> notices = s.activeAlerts().stream().limit(3)
+                .map(a -> new Notice("critical".equals(a.severity()) ? "danger" : "warning", a.type(), a.message()))
+                .toList();
+        return new ToolOutcome(reply.toString(), List.of(new Card("llmInsights", s)), notices,
+                List.of("Run inventory audit", "Show sales analytics", "Run stock reconciliation"));
     }
 
     // ---------- formatting ----------

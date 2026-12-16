@@ -114,10 +114,17 @@ class IntentParserTest {
         assertThat(IntentParser.parse("Is Cetirizine in stock?", false).args()).containsEntry("query", "Cetirizine");
         assertThat(IntentParser.parse("Order medicines", false).args().get("items")).isEqualTo(List.of());
 
-        assertThat(IntentParser.parse("Run MPI inventory audit", true).args()).containsEntry("job", "inventory");
-        assertThat(IntentParser.parse("show sales analytics", true).args()).containsEntry("job", "analytics");
-        assertThat(IntentParser.parse("run stock reconciliation", true).args()).containsEntry("job", "reconcile");
-        // Customers never reach the admin analytics tool through the parser.
-        assertThat(IntentParser.parse("run inventory audit", false).tool()).isNotEqualTo("run_batch_analytics");
+        assertThat(IntentParser.parse("Run inventory audit", true).tool()).isEqualTo("inventory_audit");
+        assertThat(IntentParser.parse("check low stock forecast", true).tool()).isEqualTo("inventory_audit");
+        assertThat(IntentParser.parse("show sales analytics", true).tool()).isEqualTo("sales_analytics");
+        assertThat(IntentParser.parse("what's our revenue?", true).tool()).isEqualTo("sales_analytics");
+        assertThat(IntentParser.parse("run stock reconciliation", true).tool()).isEqualTo("stock_reconciliation");
+        assertThat(IntentParser.parse("Show LLM metrics & alerts", true).tool()).isEqualTo("llm_insights");
+        assertThat(IntentParser.parse("model performance please", true).tool()).isEqualTo("llm_insights");
+        // Customers never reach the admin tools through the parser.
+        for (String admin : List.of("run inventory audit", "show sales analytics", "Show LLM metrics & alerts")) {
+            assertThat(IntentParser.parse(admin, false).tool())
+                    .isNotIn("inventory_audit", "sales_analytics", "stock_reconciliation", "llm_insights");
+        }
     }
 }

@@ -1,5 +1,7 @@
 package com.zingzing.pharmacy.service;
 
+import com.zingzing.pharmacy.service.prescription.PrescriptionStore;
+import io.micrometer.core.instrument.MeterRegistry;
 import com.zingzing.pharmacy.dto.OrderDtos.*;
 import com.zingzing.pharmacy.dto.OrderSummaryDto;
 import com.zingzing.pharmacy.exception.ApiException;
@@ -52,12 +54,16 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final MedicineRepository medicineRepository;
     private final UserRepository userRepository;
+    private final PrescriptionStore prescriptions;
+    private final MeterRegistry meters;
 
     public OrderService(OrderRepository orderRepository, MedicineRepository medicineRepository,
-                        UserRepository userRepository) {
+                        UserRepository userRepository, PrescriptionStore prescriptions, MeterRegistry meters) {
         this.orderRepository = orderRepository;
         this.medicineRepository = medicineRepository;
         this.userRepository = userRepository;
+        this.prescriptions = prescriptions;
+        this.meters = meters;
     }
 
     /**
@@ -80,6 +86,10 @@ public class OrderService {
                 throw ApiException.badRequest("At most " + MAX_UNITS_PER_MEDICINE + " units of one medicine per order.");
             }
         });
+
+        // An uploaded prescription must belong to this customer and still be valid.
+        String prescriptionReference = request.prescriptionReference() == null || request.prescriptionReference().isBlank()
+                ? null : prescriptions.require(request.prescriptionReference(), user.getId()).reference();
 
         PaymentOutcome payment = processPayment(request.payment());
 
@@ -107,6 +117,7 @@ public class OrderService {
         order.setRecipientName(request.recipientName().trim());
         order.setDeliveryAddress(request.deliveryAddress().trim());
         order.setContactPhone(request.contactPhone().trim());
+        order.setPrescriptionReference(prescriptionReference);
 
         BigDecimal subtotal = BigDecimal.ZERO;
         for (Map.Entry<Long, Integer> line : quantities.entrySet()) {
@@ -144,7 +155,10 @@ public class OrderService {
                         : "Order placed. Payment will be collected on delivery.",
                 DEFAULT_LOCATIONS.get(OrderStatus.PLACED), user.getEmail(), now));
 
-        return OrderDto.from(orderRepository.save(order));
+        OrderDto saved = OrderDto.from(orderRepository.save(order));
+        meters.counter("pharmacy.orders.created", "payment", request.payment().method().name(),
+                "prescription", prescriptionReference == null ? "none" : "attached").increment();
+        return saved;
     }
 
     @Transactional(readOnly = true)

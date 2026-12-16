@@ -5,6 +5,7 @@ import { PageLoader } from './components/Feedback';
 import { useAuth } from './context/AuthContext';
 import AuthPage from './pages/AuthPage';
 import CatalogPage from './pages/CatalogPage';
+import CartPage from './pages/CartPage';
 import PaymentPage from './pages/PaymentPage';
 import OrdersPage from './pages/OrdersPage';
 import OrderDetailPage from './pages/OrderDetailPage';
@@ -34,6 +35,7 @@ export default function App() {
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/register" element={<AuthPage mode="register" />} />
           <Route path="/catalog" element={<ProtectedRoute role="USER"><CatalogPage /></ProtectedRoute>} />
+          <Route path="/cart" element={<ProtectedRoute role="USER"><CartPage /></ProtectedRoute>} />
           <Route path="/payment" element={<ProtectedRoute role="USER"><PaymentPage /></ProtectedRoute>} />
           <Route path="/orders" element={<ProtectedRoute><OrdersPage /></ProtectedRoute>} />
           <Route path="/orders/:id" element={<ProtectedRoute><OrderDetailPage /></ProtectedRoute>} />

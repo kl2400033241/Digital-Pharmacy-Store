@@ -41,7 +41,8 @@ public final class OrderDtos {
             String deliveryAddress,
             @NotBlank(message = "Contact phone is required")
             @Pattern(regexp = "^[+0-9][0-9 -]{6,18}$", message = "Enter a valid phone number") String contactPhone,
-            @NotNull(message = "Payment details are required") @Valid PaymentRequest payment) {
+            @NotNull(message = "Payment details are required") @Valid PaymentRequest payment,
+            @Size(max = 40, message = "Invalid prescription reference") String prescriptionReference) {
     }
 
     public record UpdateStatusRequest(
@@ -72,7 +73,7 @@ public final class OrderDtos {
                            String contactPhone, String currentLocation, Instant estimatedDelivery,
                            BigDecimal subtotal, BigDecimal deliveryFee, BigDecimal totalAmount, PaymentDto payment,
                            List<OrderItemDto> items, List<StatusHistoryDto> statusHistory,
-                           Instant placedAt, Instant updatedAt) {
+                           Instant placedAt, Instant updatedAt, String prescriptionReference) {
 
         public static OrderDto from(Order o) {
             return new OrderDto(o.getId(), o.getTrackingNumber(), o.getStatus(), List.of(OrderStatus.values()),
@@ -83,7 +84,7 @@ public final class OrderDtos {
                             o.getPaymentDetail(), o.getPaidAt()),
                     o.getItems().stream().map(OrderItemDto::from).toList(),
                     o.getStatusHistory().stream().map(StatusHistoryDto::from).toList(),
-                    o.getPlacedAt(), o.getUpdatedAt());
+                    o.getPlacedAt(), o.getUpdatedAt(), o.getPrescriptionReference());
         }
     }
 

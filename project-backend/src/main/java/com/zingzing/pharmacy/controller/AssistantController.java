@@ -2,6 +2,9 @@ package com.zingzing.pharmacy.controller;
 
 import com.zingzing.pharmacy.dto.AssistantDtos.*;
 import com.zingzing.pharmacy.dto.OrderDtos.OrderDto;
+import com.zingzing.pharmacy.dto.ObservabilityDtos.FeedbackRequest;
+import com.zingzing.pharmacy.dto.ObservabilityDtos.LlmCallDto;
+import com.zingzing.pharmacy.observability.LlmTelemetryService;
 import com.zingzing.pharmacy.security.AppUserPrincipal;
 import com.zingzing.pharmacy.service.assistant.AssistantOrderService;
 import com.zingzing.pharmacy.service.assistant.AssistantService;
@@ -21,10 +24,13 @@ public class AssistantController {
 
     private final AssistantService assistantService;
     private final AssistantOrderService assistantOrderService;
+    private final LlmTelemetryService telemetry;
 
-    public AssistantController(AssistantService assistantService, AssistantOrderService assistantOrderService) {
+    public AssistantController(AssistantService assistantService, AssistantOrderService assistantOrderService,
+                               LlmTelemetryService telemetry) {
         this.assistantService = assistantService;
         this.assistantOrderService = assistantOrderService;
+        this.telemetry = telemetry;
     }
 
     @GetMapping("/status")
@@ -44,6 +50,13 @@ public class AssistantController {
         return assistantService.chat(request.message(), principal);
     }
 
+    /** Thumbs up / down on an assistant reply or prescription scan; a thumbs-down raises a quality alert. */
+    @PostMapping("/feedback")
+    public LlmCallDto feedback(@Valid @RequestBody FeedbackRequest request,
+                               @AuthenticationPrincipal AppUserPrincipal principal) {
+        return telemetry.feedback(request.callId(), request.rating(), request.comment(), principal.getRole().name());
+    }
+
     @DeleteMapping("/history")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void clearHistory(@AuthenticationPrincipal AppUserPrincipal principal) {
@@ -59,7 +72,7 @@ public class AssistantController {
                 + ". I'll keep tracking it for you.";
         return new ChatResponse(reply, "ACTION", null, List.of(new Card("orderTracking", order)),
                 List.of(new Notice("info", "ORDER_PLACED", "Order " + order.trackingNumber() + " placed successfully.")),
-                List.of("Track " + order.trackingNumber(), "Show my recent orders"), Instant.now());
+                List.of("Track " + order.trackingNumber(), "Show my recent orders"), Instant.now(), null);
     }
 
     @DeleteMapping("/orders/{previewId}")

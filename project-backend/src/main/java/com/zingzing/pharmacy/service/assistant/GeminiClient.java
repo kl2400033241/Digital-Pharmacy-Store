@@ -94,6 +94,15 @@ public class GeminiClient {
             return status == 401 || status == 403
                     || (status == 400 && getMessage() != null && getMessage().toLowerCase().contains("api key"));
         }
+
+        /** Telemetry outcome for this failure. */
+        public com.zingzing.pharmacy.observability.LlmStatus telemetryStatus() {
+            if (keyRejected()) {
+                return com.zingzing.pharmacy.observability.LlmStatus.AUTH_ERROR;
+            }
+            return status == 429 || status == 503 ? com.zingzing.pharmacy.observability.LlmStatus.RATE_LIMITED
+                    : com.zingzing.pharmacy.observability.LlmStatus.PARSE_ERROR;
+        }
     }
 
     private final ObjectMapper mapper;
@@ -132,7 +141,43 @@ public class GeminiClient {
             body.putObject("toolConfig").putObject("functionCallingConfig").put("mode", "AUTO");
         }
         body.putObject("generationConfig").put("temperature", 0.2).put("maxOutputTokens", 400);
+        return toResult(send(apiKey, model, body));
+    }
 
+    /**
+     * Multimodal structured extraction: one image (sent inline as base64) plus an
+     * instruction, answered as JSON that follows responseSchema. Returns the parsed
+     * JSON; a reply that is not valid JSON raises a PARSE_ERROR-style exception (status 422).
+     */
+    public JsonNode extractFromImage(String apiKey, String model, String instruction, byte[] image, String mimeType,
+                                     JsonNode responseSchema) {
+        if (model == null || !MODEL_ID.matcher(model).matches()) {
+            throw new GeminiException(400, "Unsupported model id", null);
+        }
+        ObjectNode body = mapper.createObjectNode();
+        ArrayNode parts = body.putArray("contents").addObject().put("role", "user").putArray("parts");
+        parts.addObject().putObject("inlineData").put("mimeType", mimeType)
+                .put("data", java.util.Base64.getEncoder().encodeToString(image));
+        parts.addObject().put("text", instruction);
+        body.putObject("generationConfig").put("temperature", 0.1).put("maxOutputTokens", 2048)
+                .put("responseMimeType", "application/json").set("responseSchema", responseSchema);
+        Result result = toResult(send(apiKey, model, body));
+        String text = result.text() == null ? "" : result.text().trim();
+        if (text.startsWith("```")) {
+            text = text.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("\\s*```$", "");
+        }
+        try {
+            JsonNode json = mapper.readTree(text);
+            if (json == null || !json.isObject()) {
+                throw new GeminiException(422, "The model did not return a JSON object", null, "PARSE_ERROR");
+            }
+            return json;
+        } catch (IOException e) {
+            throw new GeminiException(422, "The model returned malformed JSON", null, "PARSE_ERROR");
+        }
+    }
+
+    private JsonNode send(String apiKey, String model, ObjectNode body) {
         HttpRequest request;
         try {
             request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1beta/models/" + model + ":generateContent"))
@@ -160,7 +205,7 @@ public class GeminiClient {
             String message = json.path("error").path("message").asText("HTTP " + response.statusCode());
             throw new GeminiException(response.statusCode(), message, retryAfter(response, json), reason(json));
         }
-        return toResult(json);
+        return json;
     }
 
     private JsonNode parse(String body) {

@@ -47,7 +47,7 @@ export default function AppNavbar() {
               </ul>
               <div className="d-flex align-items-lg-center flex-column flex-lg-row gap-2 py-2 py-lg-0">
                 {!isAdmin && (
-                  <Link to="/payment" className="btn btn-cart position-relative" onClick={close} aria-label={`Cart with ${totals.count} items`}>
+                  <Link to="/cart" className="btn btn-cart position-relative" onClick={close} aria-label={`Cart with ${totals.count} items`}>
                     <i className="bi bi-bag" /> Cart
                     {totals.count > 0 && <span className="cart-count">{totals.count}</span>}
                   </Link>

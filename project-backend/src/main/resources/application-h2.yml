@@ -5,7 +5,3 @@ spring:
     url: jdbc:h2:mem:digital_pharmacy;DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE
     username: sa
     password: ""
-app:
-  # The in-memory database is not reachable from separate MPI worker processes.
-  mpi:
-    enabled: false

@@ -1,5 +1,0 @@
-mpi4py>=4.0
-psycopg[binary]>=3.2
-# Intel MPI runtime with mpiexec, installed into the virtual environment (no admin rights needed).
-# Skip it when MS-MPI or another MPI is installed system-wide: pip install --no-deps mpi4py psycopg[binary]
-impi-rt>=2021.10; sys_platform == "win32"

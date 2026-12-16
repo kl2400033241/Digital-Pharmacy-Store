@@ -21,7 +21,10 @@ public final class AssistantDtos {
                               String message) {
     }
 
-    /** A rich block rendered in the chat stream: medicines, orderPreview, orderTracking, orderList or mpiReport. */
+    /**
+     * A rich block rendered in the chat stream: medicines, orderPreview, orderTracking, orderList,
+     * inventoryReport, salesReport, reconciliationReport or llmInsights.
+     */
     public record Card(String type, Object data) {
     }
 
@@ -29,8 +32,10 @@ public final class AssistantDtos {
     public record Notice(String level, String code, String message) {
     }
 
+    /** telemetryId identifies the recorded call so the user can rate the reply (thumbs up / down). */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ChatResponse(String reply, String engine, String model, List<Card> cards, List<Notice> notices,
-                               List<String> suggestions, Instant at) {
+                               List<String> suggestions, Instant at, String telemetryId) {
     }
 
     public record ModelOption(String id, String label) {
@@ -39,7 +44,8 @@ public final class AssistantDtos {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record StatusResponse(String engine, String model, String modelLabel, String keySource, boolean keyActive,
                                  String keyHint, List<ModelOption> models, String lastEngine, String lastModel,
-                                 boolean orderingEnabled, boolean mpiAvailable, List<String> suggestions) {
+                                 boolean orderingEnabled, boolean analyticsAvailable, boolean prescriptionScanEnabled,
+                                 String prescriptionEngine, List<String> suggestions) {
     }
 
     /** apiKey: stored only in server memory for the caller's session. clearKey: forget it. */

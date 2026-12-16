@@ -74,7 +74,7 @@ public class AssistantOrderService {
             items.add(new OrderItemRequest(e.getKey(), e.getValue()));
         }
         OrderDto order = orderService.placeOrder(new PlaceOrderRequest(items, request.recipientName(),
-                request.deliveryAddress(), request.contactPhone(), request.payment()), principal);
+                request.deliveryAddress(), request.contactPhone(), request.payment(), null), principal);
         session.removePreview(previewId);
         session.addTurn("model", "Placed order " + order.trackingNumber() + " (" + pending.source() + ").");
         return order;

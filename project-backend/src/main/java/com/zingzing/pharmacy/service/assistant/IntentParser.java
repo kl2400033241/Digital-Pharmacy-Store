@@ -17,8 +17,11 @@ public final class IntentParser {
 
     private static final Pattern TRACKING = Pattern.compile("\\b(ZZP[0-9A-Z]{6,20})\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern ANALYTICS = Pattern.compile(
-            "\\b(mpi|audit|inventory|analytics?|sales|revenue|low[- ]?stock|forecast|restock|re-?stock|reconcil\\w*|"
-                    + "consisten\\w*|batch|top[- ]sell\\w*|turnaround|valuation)\\b", Pattern.CASE_INSENSITIVE);
+            "\\b(audit|inventory|analytics?|sales|revenue|low[- ]?stock|forecast|restock|re-?stock|reconcil\\w*|"
+                    + "consisten\\w*|top[- ]sell\\w*|turnaround|valuation)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LLM_INSIGHTS = Pattern.compile(
+            "\\b(llm|telemetry|observability|alerts?|model (metrics|performance|stats|comparison)|"
+                    + "(gemini|ai) (metrics|performance|stats|mistakes))\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern REORDER = Pattern.compile(
             "\\b(re-?order|order (it |that |them )?again|repeat (my )?(last |previous )?(order|prescription)|same (order )?again|"
                     + "buy (it |that |them )?again)\\b", Pattern.CASE_INSENSITIVE);
@@ -69,8 +72,11 @@ public final class IntentParser {
         Matcher tracking = TRACKING.matcher(text);
         String trackingNumber = tracking.find() ? tracking.group(1).toUpperCase(Locale.ROOT) : null;
 
+        if (admin && LLM_INSIGHTS.matcher(lower).find()) {
+            return new Intent("llm_insights", Map.of());
+        }
         if (admin && ANALYTICS.matcher(lower).find()) {
-            return new Intent("run_batch_analytics", Map.of("job", analyticsJob(lower)));
+            return new Intent(analyticsTool(lower), Map.of());
         }
         if (!admin && REORDER.matcher(lower).find()) {
             return new Intent("reorder_last_order", trackingNumber == null ? Map.of() : Map.of("tracking_number", trackingNumber));
@@ -92,7 +98,7 @@ public final class IntentParser {
         return new Intent("search_medicines", Map.of("query", query));
     }
 
-    static List<Map<String, Object>> parseItems(String fragment) {
+    public static List<Map<String, Object>> parseItems(String fragment) {
         List<Map<String, Object>> items = new ArrayList<>();
         String cleaned = FILLER.matcher(fragment == null ? "" : fragment).replaceAll(" ")
                 .replaceAll("[?!]|\\.(?!\\d)", " ")            // keep decimals such as 0.65%
@@ -120,7 +126,7 @@ public final class IntentParser {
      * the strength ("cetirizine 10") is returned as a count with {@link #NUMBER_MAY_BE_STRENGTH},
      * so the caller can check it against the matched medicine's strength.
      */
-    static Map<String, Object> parseItem(String segment) {
+    public static Map<String, Object> parseItem(String segment) {
         String s = segment == null ? "" : segment.trim()
                 .replace('×', 'x')
                 .replaceAll("\\*", " * ")
@@ -206,18 +212,15 @@ public final class IntentParser {
         return item;
     }
 
-    private static String analyticsJob(String lower) {
+    /** Native admin analytics tool for a request: reconciliation, sales or (by default) the inventory audit. */
+    static String analyticsTool(String lower) {
         if (lower.matches(".*\\b(reconcil\\w*|consisten\\w*|integrity|mismatch)\\b.*")) {
-            return "reconcile";
+            return "stock_reconciliation";
         }
         if (lower.matches(".*\\b(sales|revenue|analytics?|top[- ]sell\\w*|turnaround|payment)\\b.*")
-                && !lower.matches(".*\\b(inventory|stock|restock|forecast)\\b.*")) {
-            return "analytics";
+                && !lower.matches(".*\\b(inventory|stock|restock|forecast|valuation|audit)\\b.*")) {
+            return "sales_analytics";
         }
-        if (lower.matches(".*\\b(inventory|audit|low[- ]?stock|forecast|restock|re-?stock|valuation)\\b.*")
-                && !lower.matches(".*\\b(full|everything|all)\\b.*")) {
-            return "inventory";
-        }
-        return "all";
+        return "inventory_audit";
     }
 }

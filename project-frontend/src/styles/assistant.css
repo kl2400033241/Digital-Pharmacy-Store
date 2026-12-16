@@ -72,7 +72,7 @@
 }
 .za-user .za-bubble { background: var(--brand-600); color: #fff; border-bottom-right-radius: 5px; }
 .za-assistant .za-bubble { background: var(--surface); color: var(--ink-900); border: 1px solid var(--ink-200); border-bottom-left-radius: 5px; box-shadow: var(--shadow-sm); }
-.za-meta { font-size: 0.68rem; color: var(--ink-400); padding-left: 0.3rem; }
+.za-meta { display: flex; align-items: center; gap: 0.5rem; font-size: 0.68rem; color: var(--ink-400); padding-left: 0.3rem; }
 
 .za-typing { display: inline-flex; gap: 4px; padding: 0.8rem 0.95rem; }
 .za-typing span { width: 7px; height: 7px; border-radius: 50%; background: var(--brand-400); animation: za-blink 1.1s infinite ease-in-out; }
@@ -174,17 +174,10 @@
 .za-order-list li:first-child { border-top: 0; }
 .za-order-list li > a + span { flex-basis: 100%; order: 3; }
 
-/* ---------- MPI telemetry ---------- */
+/* ---------- admin report cards ---------- */
 .za-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.4rem; margin-bottom: 0.6rem; }
 .za-kpis > div { background: var(--brand-50); border-radius: 10px; padding: 0.4rem; text-align: center; font-size: 0.68rem; color: var(--ink-500); font-weight: 600; }
 .za-kpis span { display: block; font-size: 1.05rem; font-weight: 800; color: var(--brand-800); }
-.za-ranks { display: grid; gap: 0.3rem; margin-bottom: 0.4rem; }
-.za-rank { display: grid; grid-template-columns: 2rem 1fr; gap: 0 0.5rem; align-items: center; }
-.za-rank-id { grid-row: span 2; font-weight: 800; font-size: 0.72rem; color: var(--accent-600); background: var(--accent-100); border-radius: 6px; text-align: center; padding: 0.15rem 0; }
-.za-rank-bar { height: 7px; border-radius: 999px; background: var(--ink-100); overflow: hidden; }
-.za-rank-bar span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--brand-400), var(--brand-700)); }
-.za-rank-bar span.is-error { background: var(--danger-600); }
-.za-rank-meta { font-size: 0.68rem; color: var(--ink-500); }
 .za-section { margin-top: 0.6rem; padding-top: 0.5rem; border-top: 1px dashed var(--ink-200); }
 .za-section-title { font-size: 0.7rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-500); margin-bottom: 0.3rem; }
 .za-stats { display: flex; flex-wrap: wrap; gap: 0.25rem 0.85rem; font-size: 0.78rem; color: var(--ink-700); }
@@ -194,10 +187,25 @@
 .za-mini-table th { font-weight: 700; color: var(--ink-500); font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.04em; padding-bottom: 0.15rem; }
 .za-mini-table td { padding: 0.18rem 0; border-top: 1px solid var(--ink-100); }
 .za-mini-table td:not(:first-child), .za-mini-table th:not(:first-child) { text-align: right; }
-.za-logs {
-  margin: 0.4rem 0 0; max-height: 180px; overflow: auto; padding: 0.5rem; border-radius: 8px;
-  background: var(--ink-900); color: #c7f9f1; font-size: 0.66rem; line-height: 1.45; white-space: pre;
+
+.za-bar-row { display: grid; grid-template-columns: minmax(0, 7rem) 1fr auto; gap: 0.5rem; align-items: center; font-size: 0.72rem; margin-top: 0.25rem; }
+.za-bar-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-700); }
+.za-bar { height: 7px; border-radius: 999px; background: var(--ink-100); overflow: hidden; }
+.za-bar span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--brand-400), var(--brand-700)); }
+.za-section-flush { display: grid; gap: 0.3rem; margin-bottom: 0.5rem; }
+
+/* ---------- feedback and prescription upload ---------- */
+.za-rate { display: inline-flex; gap: 0.15rem; margin-left: auto; }
+.za-rate button { border: 0; background: none; padding: 0.1rem 0.25rem; border-radius: 6px; color: var(--ink-400); font-size: 0.78rem; line-height: 1; }
+.za-rate button:hover:not(:disabled) { color: var(--brand-600); background: var(--brand-50); }
+.za-rate button.active { color: var(--brand-600); }
+.za-rate button:disabled:not(.active) { opacity: 0.35; }
+.za-upload {
+  width: 42px; height: 42px; flex-shrink: 0; border: 1px solid var(--ink-200); border-radius: 12px; display: grid; place-items: center;
+  background: var(--surface); color: var(--brand-600); font-size: 1.05rem; transition: background var(--transition), border-color var(--transition);
 }
+.za-upload:hover:not(:disabled) { background: var(--brand-50); border-color: var(--brand-400); }
+.za-upload:disabled { opacity: 0.5; }
 
 /* ---------- settings modal ---------- */
 .za-modal-backdrop {

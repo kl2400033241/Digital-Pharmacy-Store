@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
 import { PaymentBadge, StatusBadge, StockBadge } from '../StatusBadge';
 import TrackingStepper from '../TrackingStepper';
+import { InventoryReportCard, LlmInsightsCard, ReconciliationCard, SalesReportCard } from './AdminReportCards';
 import { STATUS_META, formatCurrency, formatDateTime } from '../../utils/format';
 
 export function AssistantCard({ card, onOrderPlaced, onPreviewClosed }) {
@@ -15,8 +16,14 @@ export function AssistantCard({ card, onOrderPlaced, onPreviewClosed }) {
       return <TrackingCard order={card.data} />;
     case 'orderList':
       return <OrderListCard orders={card.data} />;
-    case 'mpiReport':
-      return <MpiReportCard run={card.data} />;
+    case 'inventoryReport':
+      return <InventoryReportCard report={card.data} />;
+    case 'salesReport':
+      return <SalesReportCard report={card.data} />;
+    case 'reconciliationReport':
+      return <ReconciliationCard report={card.data} />;
+    case 'llmInsights':
+      return <LlmInsightsCard summary={card.data} />;
     default:
       return null;
   }
@@ -250,121 +257,3 @@ function OrderListCard({ orders }) {
   );
 }
 
-/* ---------- MPI batch telemetry ---------- */
-
-function MpiReportCard({ run }) {
-  const [showLogs, setShowLogs] = useState(false);
-  const ranks = run.rankTelemetry || [];
-  const maxMs = Math.max(1, ...ranks.map((r) => r.elapsedMs || 0));
-  const inv = run.results?.inventory;
-  const an = run.results?.analytics;
-  const rec = run.results?.reconciliation;
-  return (
-    <div className="za-card za-mpi">
-      <div className="za-card-head">
-        <i className="bi bi-cpu" /> MPI batch · {run.job?.toLowerCase()}
-        <span className={`status-badge ms-auto tone-${run.ok ? 'success' : 'danger'}`}>{run.ok ? 'Completed' : 'Failed'}</span>
-      </div>
-      <div className="za-kpis">
-        <div><span>{run.ranks}</span>ranks</div>
-        <div><span>{Math.round(run.workerElapsedMs ?? run.wallTimeMs)}</span>ms in MPI</div>
-        <div><span>{run.wallTimeMs}</span>ms total</div>
-      </div>
-
-      {ranks.length > 0 && (
-        <div className="za-ranks" aria-label="Per-rank telemetry">
-          {ranks.map((r) => {
-            const p = r.partitions || {};
-            const rows = Object.entries(p).map(([t, v]) => `${t} ${v.rows}`).join(' · ');
-            return (
-              <div key={r.rank} className="za-rank" title={`PID ${r.pid}, PostgreSQL backend ${r.backendPid}`}>
-                <span className="za-rank-id">R{r.rank}</span>
-                <div className="za-rank-bar"><span style={{ width: `${Math.max(6, (r.elapsedMs / maxMs) * 100)}%` }} className={r.error ? 'is-error' : ''} /></div>
-                <span className="za-rank-meta">{rows || '-'} · {r.elapsedMs} ms</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {inv && (
-        <div className="za-section">
-          <div className="za-section-title">Inventory</div>
-          <div className="za-stats">
-            <span><b>{inv.activeSkus}</b> SKUs</span>
-            <span><b>{formatCurrency(inv.valuation)}</b> stock value</span>
-            <span className="stock-low"><b>{inv.lowStock}</b> low</span>
-            <span className="stock-out"><b>{inv.outOfStock}</b> out</span>
-          </div>
-          {inv.reorderRecommendations?.length > 0 && (
-            <table className="za-mini-table">
-              <thead><tr><th>Restock</th><th>Stock</th><th>Cover</th><th>Order</th></tr></thead>
-              <tbody>
-                {inv.reorderRecommendations.slice(0, 6).map((r) => (
-                  <tr key={r.medicineId}>
-                    <td>{r.name}</td>
-                    <td className={r.status === 'OUT_OF_STOCK' ? 'stock-out' : 'stock-low'}>{r.stock}</td>
-                    <td>{r.daysOfCover == null ? '-' : `${r.daysOfCover} d`}</td>
-                    <td className="fw-bold">+{r.recommendedQty}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
-
-      {an && (
-        <div className="za-section">
-          <div className="za-section-title">Orders &amp; revenue</div>
-          <div className="za-stats">
-            <span><b>{an.orders}</b> orders</span>
-            <span><b>{formatCurrency(an.revenue)}</b> revenue</span>
-            <span><b>{formatCurrency(an.averageOrderValue)}</b> avg</span>
-          </div>
-          <div className="za-chips-row">
-            {an.byStatus.map((s) => <span key={s.key} className={`status-badge tone-${STATUS_META[s.key]?.tone || 'secondary'}`}>{STATUS_META[s.key]?.label || s.key}: {s.orders}</span>)}
-          </div>
-          {an.topSellers?.length > 0 && (
-            <table className="za-mini-table">
-              <thead><tr><th>Top seller</th><th>Units</th><th>Revenue</th></tr></thead>
-              <tbody>
-                {an.topSellers.slice(0, 5).map((s) => (
-                  <tr key={s.medicineId}><td>{s.name}</td><td>{s.units}</td><td>{formatCurrency(s.revenue)}</td></tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {an.fulfilmentHours?.length > 0 && (
-            <div className="za-med-meta mt-1">
-              Avg hours from placement: {an.fulfilmentHours.map((f) => `${STATUS_META[f.milestone]?.label || f.milestone} ${f.avgHours}h`).join(' · ')}
-            </div>
-          )}
-        </div>
-      )}
-
-      {rec && (
-        <div className="za-section">
-          <div className="za-section-title">Reconciliation</div>
-          <div className="za-stats">
-            <span><b>{rec.checked.orders}</b> orders</span>
-            <span><b>{rec.checked.orderItems}</b> items</span>
-            <span><b>{rec.checked.historyEntries}</b> history</span>
-            <span className={rec.consistent ? 'stock-in' : 'stock-out'}><b>{rec.issueCount}</b> issues</span>
-          </div>
-          {rec.issues?.slice(0, 4).map((i, n) => <div key={n} className="za-med-meta">• {i.check} · {i.ref}: {i.detail}</div>)}
-        </div>
-      )}
-
-      {run.error && <div className="za-inline-error">{run.error}</div>}
-      {run.logs?.length > 0 && (
-        <>
-          <button type="button" className="btn btn-sm btn-link p-0 mt-1" onClick={() => setShowLogs((v) => !v)}>
-            <i className={`bi ${showLogs ? 'bi-chevron-up' : 'bi-terminal'}`} /> {showLogs ? 'Hide' : 'Show'} rank logs
-          </button>
-          {showLogs && <pre className="za-logs">{run.logs.join('\n')}</pre>}
-        </>
-      )}
-    </div>
-  );
-}

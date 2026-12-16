@@ -78,8 +78,13 @@ export const api = {
   user: (id) => request(`/api/admin/users/${id}`),
   updateUser: (id, payload) => request(`/api/admin/users/${id}`, { method: 'PATCH', body: payload }),
 
-  mpiRuntime: () => request('/api/admin/mpi/runtime'),
-  runMpiJob: (job, ranks) => request('/api/admin/mpi/jobs', { method: 'POST', body: { job, ranks } }),
+  inventoryReport: () => request('/api/admin/analytics/inventory'),
+  salesReport: () => request('/api/admin/analytics/sales'),
+  reconciliationReport: () => request('/api/admin/analytics/reconciliation'),
+  observability: (params) => request('/api/admin/observability', { params }),
+  llmCalls: (params) => request('/api/admin/observability/calls', { params }),
+  alerts: (all = false) => request('/api/admin/alerts', { params: { all } }),
+  acknowledgeAlert: (id) => request(`/api/admin/alerts/${encodeURIComponent(id)}/acknowledge`, { method: 'POST' }),
 
   assistantStatus: () => request('/api/assistant/status'),
   assistantSettings: (payload) => request('/api/assistant/settings', { method: 'PUT', body: payload }),
@@ -89,4 +94,8 @@ export const api = {
     request(`/api/assistant/orders/${encodeURIComponent(previewId)}/confirm`, { method: 'POST', body: payload }),
   assistantCancelOrder: (previewId) =>
     request(`/api/assistant/orders/${encodeURIComponent(previewId)}`, { method: 'DELETE' }),
+  assistantFeedback: (callId, rating, comment) =>
+    request('/api/assistant/feedback', { method: 'POST', body: { callId, rating, comment } }),
+
+  scanPrescription: (file, onProgress) => uploadPrescription(file, onProgress),
 };

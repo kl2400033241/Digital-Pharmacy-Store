@@ -1,21 +1,23 @@
 # Zing Zing Pharmacy — Digital Medical & Pharmacy
 
-A full-stack online pharmacy. Customers browse the medicine catalog, fill a cart, pay by UPI, card or cash on delivery, and follow each order through its delivery milestones. Admins manage stock, advance deliveries and manage user accounts.
+A full-stack online pharmacy. Customers browse the medicine catalog or upload a prescription photo, fill a cart, pay by UPI, card or cash on delivery, and follow each order through its delivery milestones. Admins manage stock, advance deliveries, manage user accounts and watch how the assistant's language models behave in production.
 
 ## Architecture
 
 ```
 project-frontend/  React 19 + Vite SPA ──HTTPS/JSON + JWT──▶  project-backend/  Spring Boot REST API ──JPA──▶  PostgreSQL / H2
-                                                                   │  ├─ mpiexec ──▶  mpi-db-server/  mpi4py ranks ──▶  PostgreSQL
-                                                                   │  └─ HTTPS ───▶  Google Gemini API (optional)
+                                                                   │  ├─ HTTPS ──▶  Google Gemini API (optional: chat + prescription vision)
+                                                                   │  ├─ local OCR binary (optional: prescription fallback)
+MCP clients (Claude Desktop, Cursor) ──Streamable HTTP /mcp──▶     │  ├─ /actuator/prometheus ──▶  Prometheus / Grafana
+                                                                   │  └─ alert webhook (optional: Slack / Teams / any JSON receiver)
 ```
 
-The REST API, transactions and the assistant orchestration live in the Spring Boot backend. `mpi-db-server/` only holds the parallel MPI batch runner that the backend starts for analytics jobs.
+Everything runs inside the Spring Boot backend: the REST API, transactions, assistant orchestration, analytics (native JPA queries), the prescription scanner, the MCP server, telemetry and alerting.
 
 | Layer | Stack |
 | --- | --- |
 | Frontend | React 19, Vite, React Router, Bootstrap 5, Bootstrap Icons, custom responsive CSS (`src/styles/theme.css`, `src/App.css`, `src/styles/responsive.css`) |
-| Backend | Java 21, Spring Boot 3.5, Spring Security (stateless JWT), Spring Data JPA, Bean Validation, Actuator |
+| Backend | Java 21, Spring Boot 3.5, Spring Security (stateless JWT), Spring Data JPA, Bean Validation, Actuator, Micrometer + Prometheus registry |
 | Database | PostgreSQL 17 (`digital_pharmacy`); in-memory H2 only via the explicit `h2` profile (tests) |
 
 The backend follows a controller → service → repository structure (`com.zingzing.pharmacy`). DTOs are Java records, and a global exception handler returns consistent JSON errors.
@@ -23,25 +25,53 @@ The backend follows a controller → service → repository structure (`com.zing
 ## Features
 
 - **Medicine catalog**: search by name, salt or brand; filter by category or in-stock only; stock badges (in stock / low / out).
-- **Cart**: per-user cart with quantity controls capped by available stock, and a live subtotal, delivery fee and total.
+- **Order Cart** (`/cart`): per-user cart with quantity controls capped by available stock, a live subtotal, delivery fee and total, and the attached prescription for Rx items.
 - **Payment checkout** (`/payment`): two-column layout with delivery address, selectable UPI / Card / Cash on Delivery cards, client and server validation, and an automatic redirect to tracking after the order is placed.
 - **Atomic order placement**: one `@Transactional` unit that locks medicine rows (`PESSIMISTIC_WRITE`), validates stock, decrements it in real time, records payment details and creates the order, items and first tracking event. Any failure rolls everything back.
 - **Milestone order tracking**: `PLACED → VERIFIED → PACKED → OUT_FOR_DELIVERY → DELIVERED`, with a visual stepper, a timestamped history (who changed it and where), lookup by tracking number (`ZZP` + date + code), and a payment summary.
 - **Admin console**: create and edit medicines, set or add or remove stock, hide items from the catalog; view all orders and advance milestones (skipped steps are recorded automatically); list and inspect users, change roles, suspend or reactivate accounts. Admins can't lock themselves out, and the last active admin is protected.
 - **Security**: exactly two roles, `ADMIN` and `USER`. BCrypt password hashes. The user is reloaded on every request, so a suspension or role change takes effect immediately. Card numbers and CVVs never reach the server; only the brand and last four digits are stored.
-
-- **Pharmacy Assistant**: a floating chat drawer on every signed-in page. Customers can check availability, price and Rx status, ask for an order in plain words ("Order 2 strips of Paracetamol and 1 Vitamin D3"), review an interactive confirmation card, track orders with a timeline, and reorder their last order at current prices. Admins can search stock, track any order and run the MPI batch reports from the chat.
-- **Parallel MPI batch jobs** (admin): inventory and low-stock audit with reorder recommendations, order and revenue analytics, and stock and order reconciliation. They run across several MPI ranks against `digital_pharmacy`, and each run reports per-rank telemetry. See [`mpi-db-server/README.md`](mpi-db-server/README.md).
+- **Pharmacy Assistant**: a floating chat drawer on every signed-in page. Customers can check availability, price and Rx status, ask for an order in plain words ("Order 2 strips of Paracetamol and 1 Vitamin D3"), review an interactive confirmation card, track orders with a timeline, reorder their last order at current prices, upload a prescription, and rate each reply with a thumbs up or down. Admins can search stock, track any order, and run the inventory audit, sales analytics, stock reconciliation and **Show LLM metrics & alerts** reports from the chat.
+- **Native analytics** (admin): inventory audit with valuation by category and restock suggestions (30-day demand, 7-day lead time, 21 days of cover), order and revenue analytics with top sellers and fulfilment times, and a stock and order reconciliation that checks line totals, order totals, tracking history, payment state and stock. All three are read-only JPA queries in `PharmacyAnalyticsService`, also available at `GET /api/admin/analytics/{inventory,sales,reconciliation}`.
+- **Prescription Scanner**, **MCP server** and **LLM observability and alerting**: see the sections below.
 
 ### Pharmacy Assistant engine
 
-The backend calls the Gemini `generateContent` API with compact function declarations (search, preview order, track, reorder, and batch analytics for admins). The model's function calls run through the same validated tools as the rest of the app, so role checks, ownership, stock and prescription rules don't depend on the model. Tool results are returned as cards without a second model request, so a message costs at most one request on the free tier.
+The backend calls the Gemini `generateContent` API with compact function declarations (search, preview order, track, reorder, and inventory, sales, reconciliation and LLM insight reports for admins). The model's function calls run through the same validated tools as the rest of the app, so role checks, ownership, stock and prescription rules don't depend on the model. Tool results are returned as cards without a second model request, so a message costs at most one request on the free tier.
 
 Engine chain for each message: the preferred model (`gemini-3.5-flash-lite` by default), then `gemini-3.1-flash-lite`, then `gemini-3.8-flash`. Each model is retried with exponential backoff and jitter on HTTP 429 or 5xx, honouring `retryDelay`. The last step is the built-in intent parser, so searching, ordering, tracking and reordering keep working with no key or when every model is rate limited. The chat header shows the active engine (for example *Gemini 3.5 Flash-Lite* or *Fallback Mode*).
 
 The key comes from `GEMINI_API_KEY`, or a user can paste their own Google AI Studio key in **AI Engine Settings** (gear icon). A key entered there is kept only in server memory for that user's session. It is never written to disk, logged, stored in the browser or returned by the API (only a `••••1234` hint is shown).
 
 Orders are never placed silently. A chat order creates a 15-minute priced preview. **Confirm** runs a single transaction that locks the medicine rows, rejects the order if prices changed, requires a prescription acknowledgement for Rx items, then creates the `orders` row (with tracking number), the `order_items` and the first `order_status_history` entry, and decrements `medicines.stock_quantity`.
+
+### Prescription Scanner
+
+Customers can click **Upload Prescription** in the Catalog header, on the Order Cart page or in the assistant drawer (the file icon next to the message box). A progress overlay shows the upload and then the scan.
+
+1. `POST /api/prescriptions/scan` (multipart field `file`, signed-in customers only) accepts JPG, PNG or WEBP up to 8 MB. The type is checked from the file's magic bytes, not its name.
+2. **Gemini Vision** (when the user's session key or `GEMINI_API_KEY` is active): the image goes to `generateContent` as `inlineData` with a JSON `responseSchema` (medicine name, strength, quantity, dosage, duration, confidence, plus doctor and date). Models are tried in the same order as the chat.
+3. **Local OCR fallback**: with no key, a rejected key or failing models, the backend runs the OCR binary from `OCR_COMMAND` (default `tesseract`). Each line is parsed for name, strength, quantity (`#10`, `x2`, `qty 3`, `2 strips`), schedule (`1-0-1`, `BD`, `TDS`) and duration. If the binary is not installed the scan still answers, with an "OCR unavailable" notice asking the customer to add the items manually.
+4. Every line is matched against the catalog with the assistant's medicine matcher. In-stock matches are added to the cart with their quantities (capped by stock); out-of-stock, ambiguous and unreadable lines (confidence below 0.4) are listed for review with suggestions.
+5. The response carries a `prescriptionReference` (`RX-…`, kept in server memory for `PRESCRIPTION_REFERENCE_TTL_HOURS`, at most 10 per user). The frontend attaches it to the cart when Rx medicines were added, and checkout sends it with the order. The backend checks that it belongs to the user and has not expired, then saves it on the order for pharmacist verification.
+6. The browser then opens the Order Cart with a banner listing the added items and the lines that need review.
+
+Images are never written to disk by the application (`uploads/` is gitignored in case a deployment adds storage). The OCR step uses a temporary file that is deleted immediately, and only a SHA-256 of the image is kept with the reference.
+
+### MCP server
+
+The backend exposes a read-only [Model Context Protocol](https://modelcontextprotocol.io) server at `POST /mcp` (Streamable HTTP, JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`, `ping`). Its tools are `search_medicines`, `preview_order`, `track_order`, `get_inventory_summary`, `get_sales_analytics`, `reconcile_stock` and `get_llm_telemetry_and_alerts`. None of them changes data or returns customer contact details.
+
+Set `MCP_SERVER_TOKEN` to require `Authorization: Bearer <token>`. Without a token the server only answers loopback clients, and with `MCP_ALLOW_LOCAL=false` (recommended in production) it refuses every request until a token is set. `MCP_ENABLED=false` turns it off. See [`MCP_README.md`](MCP_README.md) and [`mcp-config.json`](mcp-config.json) for Claude Desktop and Cursor setup.
+
+### LLM observability and alerting
+
+- **Telemetry**: every assistant turn and prescription scan is recorded in a 500-call in-memory ring buffer and as a structured JSON log line (logger `pharmacy.llm`): id, timestamp, request id, model, task (`order_preview`, `search`, `prescription_scan`, `admin_analytics`, `general_chat`), latency, status (`SUCCESS`, `FALLBACK`, `RATE_LIMITED`, `AUTH_ERROR`, `PARSE_ERROR`, `LOW_CONFIDENCE`), matched and unresolved items, and a sanitized reason (keys, tokens and e-mail addresses are masked).
+- **Model comparison**: per model and per task: success, fallback and error rates, average and p95 latency, unresolved (mistake) rate, thumbs up and down (`POST /api/assistant/feedback`), and the best and weakest task.
+- **Alerts** (with de-duplication and a cooldown, `ALERT_COOLDOWN_SECONDS`): `AUTH_KEY_REJECTED` (critical) on a 401/403 from Gemini; `FALLBACK_SPIKE` when fallbacks or 429s exceed 30% of the last 10 model calls, or after 3 consecutive failures; `HIGH_LATENCY` above 5000 ms; `QUALITY` when a reply matched nothing or got a thumbs down. Alerts are listed at `GET /api/admin/alerts`, acknowledged with `POST /api/admin/alerts/{id}/acknowledge`, and optionally POSTed as JSON to `ALERT_WEBHOOK_URL`.
+- **Metrics**: Actuator with the Prometheus registry. `/actuator/health` is public; `/actuator/metrics`, `/actuator/prometheus` and `/actuator/info` need an ADMIN token. Business meters: `pharmacy.llm.calls` (timer; tags `model`, `task`, `status`), `pharmacy.alerts.triggered` (`type`, `severity`), `pharmacy.prescription.scans` (`engine`, `outcome`), `pharmacy.orders.created` (`payment`, `prescription`; exported to Prometheus as `pharmacy_orders_total` because OpenMetrics reserves the `_created` suffix), `pharmacy.llm.feedback` and `pharmacy.http.requests`.
+- **Request logging**: every response carries an `X-Request-ID` (a valid incoming one is reused, otherwise a UUID is generated). Each request writes one JSON line (`timestamp`, `requestId`, `method`, `path`, `status`, `durationMs`, `role`) to the console and to the rolling file `logs/pharmacy-app.log` (10 MB per file, 14 days, gitignored). All log output passes through a scrubber that masks `Authorization`, `x-goog-api-key`, passwords, tokens, JWTs and API keys.
+- **Admin UI**: the **Observability & LLM Insights** tab in the Admin Console shows active alerts with acknowledge buttons, health and Prometheus counters, the model comparison table, and the recent call log filtered by model and status.
 
 ## Getting started
 
@@ -106,10 +136,17 @@ npm run dev                     # http://localhost:5173
 | `GEMINI_API_KEY` | Google AI Studio key for the assistant (optional) | none: built-in assistant |
 | `GEMINI_MODEL` | Preferred model: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` or `gemini-3.8-flash` | `gemini-3.5-flash-lite` |
 | `GEMINI_MAX_RETRIES` | Backoff retries per model on HTTP 429 / 5xx | `2` |
-| `MPI_ENABLED` / `MPI_HOME_DIR` | MPI batch runner switch and location | `true` / `../mpi-db-server` |
-| `MPI_EXEC` / `MPI_PYTHON` | Explicit `mpiexec` and Python paths | runner's `.venv` |
-| `MPI_DEFAULT_RANKS` / `MPI_MAX_RANKS` | Default and maximum MPI ranks (one PostgreSQL connection each) | `4` / `8` |
-| `MPI_TIMEOUT_SECONDS` | Kill a batch job that runs longer | `180` |
+| `PRESCRIPTION_MAX_BYTES` | Largest prescription image accepted | `8388608` (8 MB) |
+| `PRESCRIPTION_REFERENCE_TTL_HOURS` | How long a prescription reference stays valid for checkout | `24` |
+| `OCR_COMMAND` / `OCR_TIMEOUT_SECONDS` | Local OCR binary for the scanner fallback, and its time limit | `tesseract` / `20` |
+| `MCP_ENABLED` | Serve the MCP endpoint at `/mcp` | `true` |
+| `MCP_SERVER_TOKEN` | Bearer token MCP clients must send | none: loopback clients only |
+| `MCP_ALLOW_LOCAL` | Allow loopback clients without a token (set `false` in production) | `true` |
+| `ALERT_WEBHOOK_URL` | Optional HTTPS endpoint that receives alert JSON | none |
+| `ALERT_COOLDOWN_SECONDS` | Minimum gap before the same alert notifies again | `300` |
+| `ALERT_FALLBACK_WINDOW` / `ALERT_FALLBACK_RATE` | Fallback-spike window and threshold | `10` / `0.3` |
+| `ALERT_CONSECUTIVE_FAILURES` / `ALERT_HIGH_LATENCY_MS` | Failure streak and latency thresholds | `3` / `5000` |
+| `LOG_FILE` | Rolling structured log file | `logs/pharmacy-app.log` |
 
 **Frontend** (see `project-frontend/.env.example`):
 
@@ -132,7 +169,13 @@ npm run dev                     # http://localhost:5173
 | `GET /api/orders`, `/{id}`, `/track/{trackingNumber}` | owner or ADMIN | Order history and tracking |
 | `PATCH /api/orders/{id}/status` | ADMIN | Advance a tracking milestone |
 | `GET /api/admin/dashboard`, `GET/PATCH /api/admin/users[/{id}]` | ADMIN | Stats and user management |
-| `GET /api/admin/mpi/runtime`, `POST /api/admin/mpi/jobs`, `GET /api/admin/mpi/jobs/latest` | ADMIN | MPI runner status, run a batch job (`{"job":"INVENTORY\|ANALYTICS\|RECONCILE\|ALL","ranks":4}`), last result |
+| `POST /api/prescriptions/scan` | USER | Scan a prescription image (multipart `file`; JPG/PNG/WEBP ≤ 8 MB) |
+| `GET /api/admin/analytics/inventory`, `/sales`, `/reconciliation` | ADMIN | Native inventory audit, sales analytics and stock reconciliation |
+| `GET /api/admin/observability`, `/observability/calls`, `/observability/models` | ADMIN | Dashboard (health, counters, thresholds, model stats, recent calls; filters `model`, `status`, `task`, `limit`) |
+| `GET /api/admin/alerts?all=`, `POST /api/admin/alerts/{id}/acknowledge` | ADMIN | Active (or all) alerts; acknowledge one |
+| `POST /api/assistant/feedback` | signed in | Rate a reply or scan: `{"callId":"…","rating":"up\|down","comment":"…"}` |
+| `POST /mcp` | MCP token or loopback | MCP server (JSON-RPC 2.0 over Streamable HTTP) |
+| `GET /actuator/health` / `GET /actuator/prometheus`, `/metrics`, `/info` | public / ADMIN | Health check / metrics |
 | `GET /api/assistant/status`, `PUT /api/assistant/settings` | signed in | Active engine and model; session API key and model choice |
 | `POST /api/assistant/chat`, `DELETE /api/assistant/history` | signed in | Chat with the assistant; clear the conversation |
 | `POST /api/assistant/orders/{previewId}/confirm`, `DELETE /api/assistant/orders/{previewId}` | USER | Confirm or cancel an assistant order preview |
@@ -140,6 +183,6 @@ npm run dev                     # http://localhost:5173
 ## Build and test
 
 ```bash
-cd project-backend && ./mvnw test        # integration tests (MockMvc + H2)
+cd project-backend && ./mvnw test        # unit + integration tests (MockMvc + H2, stubbed Gemini, mocked OCR)
 cd project-frontend && npm run build     # production bundle in dist/
 ```
