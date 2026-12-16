@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Zing Zing Pharmacy logging.
+  * Console: readable lines for application logs; the structured loggers
+    (pharmacy.http request lines, pharmacy.llm call records) print their JSON as is.
+  * File: every event as one JSON line in ${LOG_FILE} (default logs/pharmacy-app.log),
+    rolled daily and at 10 MB, 14 days kept. logs/ is gitignored.
+  * Every message and stack trace passes through SecretScrubber (Authorization,
+    x-goog-api-key, password and token values, API keys, JWTs, e-mail addresses).
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <conversionRule conversionWord="scrubbedMsg"
+                    converterClass="com.zingzing.pharmacy.observability.logging.ScrubbingMessageConverter"/>
+    <conversionRule conversionWord="scrubbedEx"
+                    converterClass="com.zingzing.pharmacy.observability.logging.ScrubbingThrowableConverter"/>
+
+    <property name="LOG_PATH" value="${LOG_FILE:-logs/pharmacy-app.log}"/>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p [%X{requestId:-}] %-40.40logger{39} : %scrubbedMsg%n%scrubbedEx</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <appender name="CONSOLE_JSON" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%scrubbedMsg%n</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_PATH}</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_PATH}.%d{yyyy-MM-dd}.%i.gz</fileNamePattern>
+            <maxFileSize>10MB</maxFileSize>
+            <maxHistory>14</maxHistory>
+            <totalSizeCap>500MB</totalSizeCap>
+        </rollingPolicy>
+        <encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
+            <layout class="com.zingzing.pharmacy.observability.logging.StructuredJsonLayout"/>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <logger name="pharmacy.http" level="INFO" additivity="false">
+        <appender-ref ref="CONSOLE_JSON"/>
+        <appender-ref ref="FILE"/>
+    </logger>
+    <logger name="pharmacy.llm" level="INFO" additivity="false">
+        <appender-ref ref="CONSOLE_JSON"/>
+        <appender-ref ref="FILE"/>
+    </logger>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="FILE"/>
+    </root>
+</configuration>

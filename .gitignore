@@ -1,2 +1,6 @@
 .DS_Store
 Thumbs.db
+
+# Runtime output: rolling logs and temporary prescription uploads
+logs/
+uploads/

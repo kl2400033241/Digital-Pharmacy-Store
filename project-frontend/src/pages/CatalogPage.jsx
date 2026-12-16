@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { useCart } from '../context/CartContext';
 import { AlertMessage, EmptyState } from '../components/Feedback';
 import { StockBadge } from '../components/StatusBadge';
-import { FREE_DELIVERY_THRESHOLD, formatCurrency } from '../utils/format';
+import CartPanel from '../components/CartPanel';
+import PrescriptionUpload from '../components/PrescriptionUpload';
+import { formatCurrency } from '../utils/format';
 
 function useDebounced(value, delay = 300) {
   const [debounced, setDebounced] = useState(value);
@@ -18,7 +20,8 @@ function useDebounced(value, delay = 300) {
 export default function CatalogPage() {
   const [medicines, setMedicines] = useState([]);
   const [categories, setCategories] = useState([]);
-  const [search, setSearch] = useState('');
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(() => params.get('search') || '');
   const [category, setCategory] = useState('all');
   const [inStockOnly, setInStockOnly] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -59,6 +62,7 @@ export default function CatalogPage() {
           <h1 className="page-title">Medicine Catalog</h1>
           <p className="page-subtitle">Genuine medicines and health essentials, dispatched by licensed pharmacists.</p>
         </div>
+        <PrescriptionUpload className="btn btn-brand" onError={setError} />
       </header>
 
       <div className="row g-4">
@@ -169,64 +173,5 @@ function MedicineCard({ medicine, onAdded }) {
         </div>
       </div>
     </article>
-  );
-}
-
-function CartPanel() {
-  const { items, setQuantity, remove, totals } = useCart();
-  const navigate = useNavigate();
-  const remaining = FREE_DELIVERY_THRESHOLD - totals.subtotal;
-
-  return (
-    <aside className="cart-panel card">
-      <div className="card-header d-flex justify-content-between align-items-center">
-        <h2 className="h6 mb-0"><i className="bi bi-bag me-2" />Your cart</h2>
-        <span className="badge rounded-pill text-bg-light">{totals.count} item{totals.count === 1 ? '' : 's'}</span>
-      </div>
-      {items.length === 0 ? (
-        <div className="card-body">
-          <EmptyState icon="bi-bag" title="Your cart is empty">Add medicines from the catalog to get started.</EmptyState>
-        </div>
-      ) : (
-        <>
-          <ul className="cart-list">
-            {items.map(({ medicine, quantity }) => (
-              <li key={medicine.id} className="cart-line">
-                <div className="flex-grow-1 min-w-0">
-                  <div className="cart-line-name">{medicine.name} {medicine.strength}</div>
-                  <div className="cart-line-price">{formatCurrency(medicine.price)} × {quantity}</div>
-                  <div className="qty-control qty-sm mt-2">
-                    <button type="button" aria-label="Decrease" onClick={() => setQuantity(medicine.id, quantity - 1)}><i className="bi bi-dash" /></button>
-                    <span>{quantity}</span>
-                    <button type="button" aria-label="Increase" disabled={quantity >= Math.min(50, medicine.stockQuantity)}
-                      onClick={() => setQuantity(medicine.id, quantity + 1)}><i className="bi bi-plus" /></button>
-                  </div>
-                </div>
-                <div className="text-end d-flex flex-column justify-content-between">
-                  <strong>{formatCurrency(Number(medicine.price) * quantity)}</strong>
-                  <button type="button" className="btn btn-link btn-sm text-danger p-0" onClick={() => remove(medicine.id)}>Remove</button>
-                </div>
-              </li>
-            ))}
-          </ul>
-          <div className="card-body border-top">
-            {remaining > 0 && (
-              <div className="free-delivery-hint"><i className="bi bi-truck" /> Add {formatCurrency(remaining)} more for free delivery</div>
-            )}
-            <dl className="totals">
-              <div><dt>Subtotal</dt><dd>{formatCurrency(totals.subtotal)}</dd></div>
-              <div><dt>Delivery</dt><dd>{totals.deliveryFee === 0 ? <span className="text-success">Free</span> : formatCurrency(totals.deliveryFee)}</dd></div>
-              <div className="grand"><dt>Total</dt><dd>{formatCurrency(totals.total)}</dd></div>
-            </dl>
-            <button type="button" className="btn btn-brand btn-lg w-100" onClick={() => navigate('/payment')}>
-              Proceed to payment <i className="bi bi-arrow-right ms-1" />
-            </button>
-          </div>
-        </>
-      )}
-      <div className="card-footer small text-muted text-center">
-        <Link to="/orders" className="link-brand"><i className="bi bi-truck" /> Track an existing order</Link>
-      </div>
-    </aside>
   );
 }

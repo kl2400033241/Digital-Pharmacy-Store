@@ -5,11 +5,13 @@ import { PageLoader } from './components/Feedback';
 import { useAuth } from './context/AuthContext';
 import AuthPage from './pages/AuthPage';
 import CatalogPage from './pages/CatalogPage';
+import CartPage from './pages/CartPage';
 import PaymentPage from './pages/PaymentPage';
 import OrdersPage from './pages/OrdersPage';
 import OrderDetailPage from './pages/OrderDetailPage';
 import AdminPage from './pages/AdminPage';
 import NotFoundPage from './pages/NotFoundPage';
+import AssistantWidget from './components/assistant/AssistantWidget';
 
 function HomeRedirect() {
   const { user, loading } = useAuth();
@@ -23,6 +25,7 @@ const AUTH_ROUTES = ['/login', '/register'];
 export default function App() {
   // Sign-in and registration are a focused, chrome-free screen.
   const isAuthRoute = AUTH_ROUTES.includes(useLocation().pathname);
+  const { user } = useAuth();
   return (
     <div className="app-shell">
       {!isAuthRoute && <AppNavbar />}
@@ -32,6 +35,7 @@ export default function App() {
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/register" element={<AuthPage mode="register" />} />
           <Route path="/catalog" element={<ProtectedRoute role="USER"><CatalogPage /></ProtectedRoute>} />
+          <Route path="/cart" element={<ProtectedRoute role="USER"><CartPage /></ProtectedRoute>} />
           <Route path="/payment" element={<ProtectedRoute role="USER"><PaymentPage /></ProtectedRoute>} />
           <Route path="/orders" element={<ProtectedRoute><OrdersPage /></ProtectedRoute>} />
           <Route path="/orders/:id" element={<ProtectedRoute><OrderDetailPage /></ProtectedRoute>} />
@@ -47,6 +51,7 @@ export default function App() {
           </div>
         </footer>
       )}
+      {user && !isAuthRoute && <AssistantWidget key={user.id} />}
     </div>
   );
 }

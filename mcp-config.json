@@ -1,0 +1,31 @@
+{
+  "claudeDesktop": {
+    "_file": "claude_desktop_config.json (Settings > Developer > Edit Config). Claude Desktop launches local stdio servers, so mcp-remote bridges to the HTTP endpoint. MCP_SERVER_TOKEN is read from your environment.",
+    "mcpServers": {
+      "zing-zing-pharmacy": {
+        "command": "npx",
+        "args": [
+          "-y",
+          "mcp-remote",
+          "http://localhost:8080/mcp",
+          "--header",
+          "Authorization: Bearer ${MCP_SERVER_TOKEN}"
+        ],
+        "env": {
+          "MCP_SERVER_TOKEN": "${MCP_SERVER_TOKEN}"
+        }
+      }
+    }
+  },
+  "cursor": {
+    "_file": ".cursor/mcp.json (project) or ~/.cursor/mcp.json (global). Cursor speaks Streamable HTTP directly.",
+    "mcpServers": {
+      "zing-zing-pharmacy": {
+        "url": "http://localhost:8080/mcp",
+        "headers": {
+          "Authorization": "Bearer ${env:MCP_SERVER_TOKEN}"
+        }
+      }
+    }
+  }
+}

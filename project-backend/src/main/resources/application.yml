@@ -1,7 +1,8 @@
 # Digital Medical & Pharmacy - Zing Zing Pharmacy backend configuration.
-# Every credential is read from environment variables. The fallbacks below are
-# local-development defaults only (in-memory H2) and must be
-# overridden in any shared or deployed environment.
+# Data is stored in the PostgreSQL database "digital_pharmacy". Every credential
+# is read from environment variables; no password has a default value here.
+# For a quick throwaway run without PostgreSQL, start with the "h2" profile
+# (SPRING_PROFILES_ACTIVE=h2) - H2 is never used unless that profile is chosen.
 server:
   port: ${PORT:8080}
 
@@ -9,9 +10,8 @@ spring:
   application:
     name: zing-zing-pharmacy
   datasource:
-    # Example for PostgreSQL: DB_URL=jdbc:postgresql://localhost:5432/pharmacy
-    url: ${DB_URL:jdbc:h2:mem:pharmacy;DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE}
-    username: ${DB_USERNAME:sa}
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/digital_pharmacy}
+    username: ${DB_USERNAME:digital_pharmacy}
     password: ${DB_PASSWORD:}
   jpa:
     hibernate:
@@ -25,15 +25,37 @@ spring:
   jackson:
     serialization:
       write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      # Prescription images are capped at 8 MB (checked again by the scan service).
+      max-file-size: 8MB
+      max-request-size: 9MB
 
+# Monitoring: /actuator/health is public; metrics, prometheus and info need an ADMIN token.
 management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: never
+  info:
+    env:
+      enabled: true
+  metrics:
+    tags:
+      application: zing-zing-pharmacy
+
+info:
+  app:
+    name: Zing Zing Pharmacy
+    description: Digital Medical & Pharmacy REST API
+
+logging:
+  file:
+    # Rolling structured log (logs/ is gitignored). Layout in logback-spring.xml.
+    name: ${LOG_FILE:logs/pharmacy-app.log}
 
 app:
   security:
@@ -47,3 +69,35 @@ app:
     admin-password: ${ADMIN_PASSWORD:}
     user-email: ${USER_EMAIL:user.pharmacy@gmail.com}
     user-password: ${USER_PASSWORD:}
+  # Pharmacy assistant. Without GEMINI_API_KEY it runs on the built-in intent parser.
+  assistant:
+    gemini-api-key: ${GEMINI_API_KEY:}
+    gemini-model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+    gemini-base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+    request-timeout-seconds: ${GEMINI_TIMEOUT_SECONDS:20}
+    # Prescription image calls: per attempt, and for all attempts of one scan together.
+    vision-timeout-seconds: ${GEMINI_VISION_TIMEOUT_SECONDS:60}
+    vision-budget-seconds: ${GEMINI_VISION_BUDGET_SECONDS:90}
+    max-retries: ${GEMINI_MAX_RETRIES:2}
+    session-idle-minutes: ${ASSISTANT_SESSION_IDLE_MINUTES:480}
+  # Prescription scanning: Gemini vision when a key is active, local OCR + catalog matcher otherwise.
+  # Images stay in memory; only a short-lived prescriptionReference is kept.
+  prescriptions:
+    max-bytes: ${PRESCRIPTION_MAX_BYTES:8388608}
+    reference-ttl-hours: ${PRESCRIPTION_REFERENCE_TTL_HOURS:24}
+    ocr-command: ${OCR_COMMAND:tesseract}
+    ocr-timeout-seconds: ${OCR_TIMEOUT_SECONDS:20}
+  # Model Context Protocol server at /mcp. Without MCP_SERVER_TOKEN only loopback clients
+  # are served, and only while MCP_ALLOW_LOCAL is true (set it to false in production).
+  mcp:
+    enabled: ${MCP_ENABLED:true}
+    token: ${MCP_SERVER_TOKEN:}
+    allow-local-without-token: ${MCP_ALLOW_LOCAL:true}
+  # LLM alert thresholds. ALERT_WEBHOOK_URL is optional.
+  alerts:
+    webhook-url: ${ALERT_WEBHOOK_URL:}
+    cooldown-seconds: ${ALERT_COOLDOWN_SECONDS:300}
+    fallback-window: ${ALERT_FALLBACK_WINDOW:10}
+    fallback-rate-threshold: ${ALERT_FALLBACK_RATE:0.3}
+    consecutive-failures: ${ALERT_CONSECUTIVE_FAILURES:3}
+    high-latency-ms: ${ALERT_HIGH_LATENCY_MS:5000}

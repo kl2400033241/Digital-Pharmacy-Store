@@ -50,7 +50,7 @@ function expiryValid(value) {
 
 export default function PaymentPage() {
   const { user } = useAuth();
-  const { items, totals, clear } = useCart();
+  const { items, totals, clear, prescription, attachPrescription } = useCart();
   const navigate = useNavigate();
 
   const [delivery, setDelivery] = useState({
@@ -140,12 +140,14 @@ export default function PaymentPage() {
         contactPhone: delivery.contactPhone.trim(),
         deliveryAddress: delivery.deliveryAddress.trim(),
         payment,
+        prescriptionReference: totals.hasRx && prescription ? prescription.reference : undefined,
       });
       setCard({ number: '', holder: '', expiry: '', cvv: '' });
       clear();
       setPlaced(order);
     } catch (err) {
       setServerError(err.message);
+      if (/prescription/i.test(err.message) && /upload/i.test(err.message)) attachPrescription(null);
       if (err.fieldErrors) setErrors((prev) => ({ ...prev, ...err.fieldErrors }));
     } finally {
       setSubmitting(false);
@@ -170,6 +172,7 @@ export default function PaymentPage() {
       <nav aria-label="breadcrumb">
         <ol className="breadcrumb small">
           <li className="breadcrumb-item"><Link to="/catalog" className="link-brand">Catalog</Link></li>
+          <li className="breadcrumb-item"><Link to="/cart" className="link-brand">Cart</Link></li>
           <li className="breadcrumb-item active" aria-current="page">Payment</li>
         </ol>
       </nav>
@@ -310,7 +313,9 @@ export default function PaymentPage() {
                 <div className="grand"><dt>Total payable</dt><dd>{formatCurrency(totals.total)}</dd></div>
               </dl>
               {items.some((i) => i.medicine.prescriptionRequired) && (
-                <div className="rx-note"><i className="bi bi-file-earmark-medical" /> Some items need a valid prescription. Keep it ready for verification at delivery.</div>
+                <div className="rx-note"><i className="bi bi-file-earmark-medical" /> {prescription
+                    ? <>Prescription <b>{prescription.reference}</b> is attached for the Rx items. The pharmacist verifies it before dispatch.</>
+                    : <>Some items need a valid prescription. Keep it ready for verification at delivery, or <Link to="/cart" className="link-brand">upload it from your cart</Link>.</>}</div>
               )}
               <button type="submit" className="btn btn-brand btn-lg w-100 mt-3" disabled={submitting}>
                 {submitting ? <><span className="spinner-border spinner-border-sm me-2" />Processing payment…</>

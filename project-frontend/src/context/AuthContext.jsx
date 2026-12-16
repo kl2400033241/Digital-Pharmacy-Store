@@ -9,6 +9,8 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(() => {
     tokenStore.clear();
+    // Assistant conversations belong to the signed-in session only.
+    Object.keys(sessionStorage).filter((k) => k.startsWith('zzp.assistant.')).forEach((k) => sessionStorage.removeItem(k));
     setUser(null);
   }, []);
 

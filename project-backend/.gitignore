@@ -7,3 +7,5 @@ target/
 .DS_Store
 *.mv.db
 *.trace.db
+logs/
+uploads/

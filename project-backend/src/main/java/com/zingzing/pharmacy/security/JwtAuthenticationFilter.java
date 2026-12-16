@@ -1,5 +1,6 @@
 package com.zingzing.pharmacy.security;
 
+import com.zingzing.pharmacy.observability.RequestLoggingFilter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -43,6 +44,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         var auth = new UsernamePasswordAuthenticationToken(user, null, user.getAuthorities());
                         auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                         SecurityContextHolder.getContext().setAuthentication(auth);
+                        request.setAttribute(RequestLoggingFilter.ROLE_ATTRIBUTE,
+                                user instanceof AppUserPrincipal p ? p.getRole().name() : "USER");
                     }
                 } catch (UsernameNotFoundException ignored) {
                     // Account deleted after the token was issued: treat as anonymous.
