@@ -82,7 +82,8 @@ class AssistantApiIntegrationTest {
                 } else {
                     status = 200;
                     body = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":"
-                            + "{\"name\":\"search_medicines\",\"args\":{\"query\":\"cetirizine\"}}}]}}]}";
+                            + "{\"name\":\"search_medicines\",\"args\":{\"query\":\"cetirizine\"}}}]}}],"
+                            + "\"usageMetadata\":{\"promptTokenCount\":642,\"candidatesTokenCount\":18,\"totalTokenCount\":660}}";
                 }
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
@@ -539,6 +540,15 @@ class AssistantApiIntegrationTest {
         assertThat(viaNext.path("model").asText()).isEqualTo("gemini-3.1-flash-lite");
         assertThat(hasNotice(viaNext, "MODEL_FALLBACK")).isTrue();
         assertThat(card(viaNext, "medicines").get(0).path("name").asText()).isEqualTo("Cetirizine");
+        // Tokens: the answering call carries Gemini usageMetadata; the 429 attempt before it used none.
+        var telemetry = context.getBean(com.zingzing.pharmacy.observability.LlmTelemetryService.class);
+        var answered = telemetry.recent("gemini-3.1-flash-lite", com.zingzing.pharmacy.observability.LlmStatus.SUCCESS, null, 1).get(0);
+        assertThat(answered.id()).isEqualTo(viaNext.path("telemetryId").asText());
+        assertThat(answered.inputTokens()).isEqualTo(642);
+        assertThat(answered.outputTokens()).isEqualTo(18);
+        assertThat(answered.totalTokens()).isEqualTo(660);
+        assertThat(telemetry.recent("gemini-3.5-flash-lite", com.zingzing.pharmacy.observability.LlmStatus.RATE_LIMITED, null, 1).get(0)
+                .totalTokens()).isZero();
 
         // Every model is rate limited: the built-in parser still completes the request.
         MODE.set("ALL_429");
@@ -546,6 +556,10 @@ class AssistantApiIntegrationTest {
         assertThat(viaParser.path("engine").asText()).isEqualTo("FALLBACK");
         assertThat(hasNotice(viaParser, "RATE_LIMIT")).isTrue();
         assertThat(card(viaParser, "orderPreview").path("canConfirm").asBoolean()).isTrue();
+        var fallback = telemetry.recent(null, null, null, 1).get(0);
+        assertThat(fallback.id()).isEqualTo(viaParser.path("telemetryId").asText());
+        assertThat(fallback.status().name()).isEqualTo("FALLBACK");
+        assertThat(fallback.totalTokens()).isZero();
     }
 
     @Test

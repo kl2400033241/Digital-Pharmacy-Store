@@ -101,3 +101,10 @@ app:
     fallback-rate-threshold: ${ALERT_FALLBACK_RATE:0.3}
     consecutive-failures: ${ALERT_CONSECUTIVE_FAILURES:3}
     high-latency-ms: ${ALERT_HIGH_LATENCY_MS:5000}
+  # Optional Langfuse tracing (OTLP/HTTP to <base-url>/api/public/otel/v1/traces). Runs only when the
+  # base URL and both keys are set; LANGFUSE_ENABLED=false turns it off. Unset = no tracing, no errors.
+  langfuse:
+    enabled: ${LANGFUSE_ENABLED:}
+    base-url: ${LANGFUSE_BASE_URL:}
+    public-key: ${LANGFUSE_PUBLIC_KEY:}
+    secret-key: ${LANGFUSE_SECRET_KEY:}

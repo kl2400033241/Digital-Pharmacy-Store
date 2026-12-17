@@ -92,7 +92,8 @@ class PrescriptionScanIntegrationTest {
                 }
                 String body = status == 401
                         ? "{\"error\":{\"code\":401,\"message\":\"API key not valid.\",\"details\":[{\"reason\":\"ACCESS_TOKEN_TYPE_UNSUPPORTED\"}]}}"
-                        : "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":" + m.writeValueAsString(text) + "}]}}]}";
+                        : "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":" + m.writeValueAsString(text) + "}]}}],"
+                        + "\"usageMetadata\":{\"promptTokenCount\":1290,\"candidatesTokenCount\":215,\"totalTokenCount\":1505}}";
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(status, bytes.length);
@@ -303,6 +304,10 @@ class PrescriptionScanIntegrationTest {
         assertThat(call.matchedItems()).isEqualTo(3);
         assertThat(call.unresolvedItems()).isEqualTo(2);
         assertThat(res.path("telemetryId").asText()).isEqualTo(call.id());
+        // Token usage comes from Gemini's usageMetadata.
+        assertThat(call.inputTokens()).isEqualTo(1290);
+        assertThat(call.outputTokens()).isEqualTo(215);
+        assertThat(call.totalTokens()).isEqualTo(1505);
         assertThat(meters.get("pharmacy.prescription.scans").tag("engine", "gemini_vision").counter().count()).isGreaterThan(0);
         assertThat(meters.get("pharmacy.orders.created").tag("prescription", "attached").counter().count()).isGreaterThan(0);
     }
@@ -392,7 +397,9 @@ class PrescriptionScanIntegrationTest {
         assertThat(calls.subList(1, 3)).allSatisfy(c -> {
             assertThat(c.status().name()).isEqualTo("TIMEOUT");
             assertThat(c.reason()).startsWith("Timed out after");
+            assertThat(c.totalTokens()).isZero();   // no usage metadata without an answer
         });
+        assertThat(calls.get(0).totalTokens()).isZero();   // Fallback Mode OCR uses no tokens
     }
 
     @Test
@@ -409,6 +416,9 @@ class PrescriptionScanIntegrationTest {
         var fallback = telemetry.recent(LlmTelemetryService.BUILT_IN, null, null, 1).get(0);
         assertThat(fallback.status().name()).isEqualTo("FALLBACK");
         assertThat(fallback.reason()).contains("KEY_REJECTED");
+        assertThat(fallback.totalTokens()).isZero();
+        assertThat(telemetry.recent(null, com.zingzing.pharmacy.observability.LlmStatus.AUTH_ERROR, null, 1))
+                .allSatisfy(c -> assertThat(c.totalTokens()).isZero());
         int hits = BAD_KEY_HITS.get();
         assertThat(hits).isPositive();
 
@@ -438,7 +448,10 @@ class PrescriptionScanIntegrationTest {
         JsonNode res = scan(token, PNG);
         assertThat(res.path("engine").asText()).isEqualTo("LOCAL_OCR");
         assertThat(notice(res, "VISION_UNAVAILABLE")).isTrue();
-        assertThat(telemetry.recent(null, com.zingzing.pharmacy.observability.LlmStatus.PARSE_ERROR, null, 10)).hasSizeGreaterThanOrEqualTo(3);
+        var parseErrors = telemetry.recent(null, com.zingzing.pharmacy.observability.LlmStatus.PARSE_ERROR, null, 10);
+        assertThat(parseErrors).hasSizeGreaterThanOrEqualTo(3);
+        // Google answered (and billed) before the reply turned out not to be JSON: the usage is kept.
+        assertThat(parseErrors.get(0).totalTokens()).isEqualTo(1505);
     }
 
     @Test

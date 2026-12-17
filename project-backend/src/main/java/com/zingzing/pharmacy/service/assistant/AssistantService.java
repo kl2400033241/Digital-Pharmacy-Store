@@ -140,10 +140,10 @@ public class AssistantService {
                     LlmTask task = turn.result().calls().isEmpty() ? LlmTask.GENERAL_CHAT
                             : LlmTask.forTool(turn.result().calls().get(0).name());
                     recorded = telemetry.record(turn.model(), task, turn.latencyMs(), qualityStatus(LlmStatus.SUCCESS, outcome),
-                            outcome.matched(), outcome.unresolved(), unresolvedReason(outcome));
+                            outcome.matched(), outcome.unresolved(), unresolvedReason(outcome), turn.result().usage());
                 } else {
                     telemetry.record(turn.model(), expectedTask, turn.latencyMs(), LlmStatus.PARSE_ERROR, 0, 0,
-                            "Model returned neither text nor a tool call");
+                            "Model returned neither text nor a tool call", turn.result().usage());
                     fallbackReason = "EMPTY_REPLY";
                 }
             } catch (EngineUnavailable e) {
@@ -249,7 +249,8 @@ public class AssistantService {
                 } catch (GeminiException e) {
                     long ms = (System.nanoTime() - t0) / 1_000_000;
                     telemetry.record(model, task, ms, e.telemetryStatus(), 0, 0,
-                            "HTTP " + e.status() + (e.reason() != null ? " " + e.reason() : "") + ": " + e.getMessage());
+                            "HTTP " + e.status() + (e.reason() != null ? " " + e.reason() : "") + ": " + e.getMessage(),
+                            e.usage());
                     log.info("Assistant model {} attempt {} failed with status {} ({})", model, attempt + 1,
                             e.status(), e.reason());
                     if (e.keyRejected()) {

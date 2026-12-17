@@ -48,7 +48,7 @@ class VisionTimeBudgetTest {
     void setUp() {
         gemini = mock(GeminiClient.class);
         telemetry = mock(LlmTelemetryService.class);
-        when(telemetry.record(anyString(), any(LlmTask.class), anyLong(), any(LlmStatus.class), anyInt(), anyInt(), any()))
+        when(telemetry.record(anyString(), any(LlmTask.class), anyLong(), any(LlmStatus.class), anyInt(), anyInt(), any(), any()))
                 .thenAnswer(inv -> {
                     recorded.add(inv.getArgument(3));
                     reasons.add(inv.getArgument(6));
