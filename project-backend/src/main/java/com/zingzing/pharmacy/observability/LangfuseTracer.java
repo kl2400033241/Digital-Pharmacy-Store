@@ -26,7 +26,9 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -67,8 +69,17 @@ public class LangfuseTracer {
     static final AttributeKey<String> CALL_ID = AttributeKey.stringKey("pharmacy.llm.call_id");
     static final AttributeKey<String> REQUEST_ID = AttributeKey.stringKey("pharmacy.request_id");
 
-    /** Resolved connection settings; endpoint is null when export is off, with the reason why. */
-    record Settings(String endpoint, String authorization, String disabledReason) {
+    /**
+     * Resolved connection settings; endpoint is null when export is off, with the reason why.
+     * misconfigured = values were given but are unusable (logged as a warning, not as info).
+     * warning = tracing is on, but something looks wrong (e.g. the two keys swapped).
+     */
+    record Settings(String endpoint, String authorization, String disabledReason, boolean misconfigured,
+                    String warning) {
+        static Settings off(String reason, boolean misconfigured) {
+            return new Settings(null, null, reason, misconfigured, null);
+        }
+
         boolean enabled() {
             return endpoint != null;
         }
@@ -96,12 +107,20 @@ public class LangfuseTracer {
                         .build();
                 p = provider(BatchSpanProcessor.builder(exporter).build());
                 log.info("Langfuse tracing enabled: exporting LLM calls to {}", settings.endpoint());
+                if (settings.warning() != null) {
+                    log.warn("Langfuse: {}", settings.warning());
+                }
             } catch (RuntimeException e) {
-                log.warn("Langfuse tracing disabled: exporter could not start ({})", e.getClass().getSimpleName());
+                log.warn("Langfuse tracing disabled: exporter could not start ({}: {})", e.getClass().getSimpleName(),
+                        SecretScrubber.sanitizeReason(e.getMessage(), 200));
                 p = null;
             }
         } else if (settings.disabledReason() != null) {
-            log.info("Langfuse tracing disabled: {}", settings.disabledReason());
+            if (settings.misconfigured()) {
+                log.warn("Langfuse tracing disabled: {}", settings.disabledReason());
+            } else {
+                log.info("Langfuse tracing disabled: {}", settings.disabledReason());
+            }
         }
         this.provider = p;
         this.tracer = p == null ? null : p.get("com.zingzing.pharmacy.llm");
@@ -129,34 +148,101 @@ public class LangfuseTracer {
 
     static Settings resolve(LangfuseProperties p) {
         if (p == null) {
-            return new Settings(null, null, null);
+            return Settings.off(null, false);
         }
         Boolean flag = p.enabledFlag();
         if (Boolean.FALSE.equals(flag)) {
-            return new Settings(null, null, "LANGFUSE_ENABLED=false");
+            return Settings.off("LANGFUSE_ENABLED=false", false);
         }
-        boolean hasUrl = notBlank(p.baseUrl());
-        boolean hasKeys = notBlank(p.publicKey()) && notBlank(p.secretKey());
+        String url = clean(p.baseUrl());
+        String publicKey = clean(p.publicKey());
+        String secretKey = clean(p.secretKey());
+        boolean hasUrl = notBlank(url);
+        boolean hasKeys = notBlank(publicKey) && notBlank(secretKey);
         if (!hasUrl || !hasKeys) {
-            // Not configured at all: stay quiet unless tracing was explicitly requested.
-            String missing = !hasUrl ? "LANGFUSE_BASE_URL" : "LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY";
-            return new Settings(null, null, Boolean.TRUE.equals(flag) ? missing + " not set" : null);
+            // Not configured at all: stay quiet unless tracing was explicitly requested or a key was given.
+            List<String> missing = new ArrayList<>();
+            if (!hasUrl) missing.add("LANGFUSE_BASE_URL");
+            if (!notBlank(publicKey)) missing.add("LANGFUSE_PUBLIC_KEY");
+            if (!notBlank(secretKey)) missing.add("LANGFUSE_SECRET_KEY");
+            boolean attempted = Boolean.TRUE.equals(flag) || notBlank(publicKey) || notBlank(secretKey);
+            return Settings.off(attempted ? String.join(", ", missing) + " not set" : null, attempted);
         }
-        String base = p.baseUrl().trim().replaceAll("/+$", "");
-        if (base.endsWith(TRACES_PATH)) {
-            base = base.substring(0, base.length() - TRACES_PATH.length());
+        String problem = urlProblem(url);
+        if (problem != null) {
+            return Settings.off("LANGFUSE_BASE_URL is not a valid URL (" + problem
+                    + "); expected e.g. https://jp.cloud.langfuse.com", true);
         }
+        String base = baseUrl(url);
         try {
             URI uri = URI.create(base);
             if (uri.getHost() == null || !("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))) {
-                return new Settings(null, null, "LANGFUSE_BASE_URL is not an http(s) URL");
+                return Settings.off("LANGFUSE_BASE_URL is not an http(s) URL; expected e.g. https://jp.cloud.langfuse.com",
+                        true);
             }
         } catch (IllegalArgumentException e) {
-            return new Settings(null, null, "LANGFUSE_BASE_URL is not a valid URL");
+            return Settings.off("LANGFUSE_BASE_URL is not a valid URL; expected e.g. https://jp.cloud.langfuse.com", true);
         }
-        String credentials = p.publicKey().trim() + ":" + p.secretKey().trim();
+        String warning = null;
+        if (publicKey.startsWith("sk-lf-") && secretKey.startsWith("pk-lf-")) {
+            warning = "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY look swapped (public keys start with pk-lf-, "
+                    + "secret keys with sk-lf-); Langfuse will reject the spans with HTTP 401";
+        }
+        String credentials = publicKey + ":" + secretKey;
         String auth = "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
-        return new Settings(base + TRACES_PATH, auth, null);
+        return new Settings(base + TRACES_PATH, auth, null, false, warning);
+    }
+
+    /**
+     * Removes what copy-pasting and shell quoting leave around a value: surrounding whitespace
+     * (including non-breaking spaces), byte-order marks and zero-width characters, and wrapping
+     * quotes, e.g. {@code $env:LANGFUSE_BASE_URL = '"https://jp.cloud.langfuse.com"'} or a line
+     * copied from a .env file.
+     */
+    static String clean(String value) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.replaceAll("[\\uFEFF\\u200B\\u200C\\u200D\\u2060]", "").replace(' ', ' ').strip();
+        while (v.length() >= 1 && (v.charAt(0) == '"' || v.charAt(0) == '\'')) {
+            v = v.substring(1).strip();
+        }
+        while (v.length() >= 1 && (v.charAt(v.length() - 1) == '"' || v.charAt(v.length() - 1) == '\'')) {
+            v = v.substring(0, v.length() - 1).strip();
+        }
+        return v;
+    }
+
+    /**
+     * Base URL without the OTLP path: accepts the Langfuse host with or without a scheme
+     * (https is assumed), a trailing slash, and the /api/public/otel or full traces endpoint.
+     */
+    static String baseUrl(String cleaned) {
+        String base = cleaned.contains("://") ? cleaned : "https://" + cleaned;
+        base = base.replaceAll("/+$", "");
+        for (String suffix : List.of(TRACES_PATH, "/api/public/otel/v1", "/api/public/otel")) {
+            if (base.endsWith(suffix)) {
+                base = base.substring(0, base.length() - suffix.length()).replaceAll("/+$", "");
+                break;
+            }
+        }
+        return base;
+    }
+
+    /** Names the first character no URL may contain, without echoing the value itself. */
+    static String urlProblem(String cleaned) {
+        for (int i = 0; i < cleaned.length(); i++) {
+            char c = cleaned.charAt(i);
+            String what = Character.isWhitespace(c) ? "a space"
+                    : c < 0x20 || c == 0x7F ? "a control character"
+                    : c > 0x7E ? "a non-ASCII character (U+" + String.format("%04X", (int) c) + ")"
+                    : "\"'<>{}|\\^`".indexOf(c) >= 0 ? "the character " + c
+                    : null;
+            if (what != null) {
+                return "contains " + what + " at position " + (i + 1);
+            }
+        }
+        return null;
     }
 
     private static boolean notBlank(String s) {

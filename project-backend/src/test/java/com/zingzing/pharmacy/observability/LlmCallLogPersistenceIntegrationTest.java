@@ -9,6 +9,7 @@ import com.zingzing.pharmacy.dto.ObservabilityDtos.TelemetrySummary;
 import com.zingzing.pharmacy.model.LlmCallLog;
 import com.zingzing.pharmacy.repository.LlmCallLogRepository;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
@@ -224,6 +225,28 @@ class LlmCallLogPersistenceIntegrationTest {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertThat(dashboard.path("telemetry").path("tokens").path("totalTokens").asLong()).isGreaterThanOrEqualTo(300);
         assertThat(dashboard.path("telemetry").path("persistent").asBoolean()).isTrue();
+    }
+
+    @Test
+    void tracedCallsStoreTheirLangfuseTraceIdInTheTable() {
+        InMemorySpanExporter spans = InMemorySpanExporter.create();
+        LangfuseTracer traced = new LangfuseTracer(spans);
+        try {
+            LlmTelemetryService tracing = new LlmTelemetryService(meters, alerts, json, store, traced);
+            LlmCallDto call = tracing.record("gemini-3.1-flash-lite", LlmTask.PRESCRIPTION_SCAN, 5968, LlmStatus.SUCCESS,
+                    5, 0, null, new TokenUsage(1278, 430, 1708));
+            assertThat(store.flush(Duration.ofSeconds(10))).isTrue();
+
+            String traceId = spans.getFinishedSpanItems().get(0).getTraceId();
+            assertThat(call.langfuseTraceId()).isEqualTo(traceId);
+            String stored = jdbc.queryForObject("select langfuse_trace_id from llm_call_logs where id = ?", String.class,
+                    call.id());
+            assertThat(stored).isEqualTo(traceId).matches("[0-9a-f]{32}");
+            assertThat(jdbc.queryForObject("select total_tokens from llm_call_logs where id = ?", Integer.class, call.id()))
+                    .isEqualTo(1708);
+        } finally {
+            traced.shutdown();
+        }
     }
 
     @Test

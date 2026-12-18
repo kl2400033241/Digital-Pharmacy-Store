@@ -16,10 +16,20 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.ByteArrayInputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -166,6 +176,118 @@ class LangfuseTracerTest {
                 .isEqualTo("http://localhost:3000/api/public/otel/v1/traces");
         assertThat(new LangfuseProperties(null, "u", "pk-lf-123", "sk-lf-456").toString())
                 .doesNotContain("sk-lf-456").doesNotContain("pk-lf-123");
+    }
+
+    @Test
+    void quotedOrPastedEnvValuesStillResolveToTheLangfuseEndpoint() {
+        String expected = "https://jp.cloud.langfuse.com/api/public/otel/v1/traces";
+        for (String url : List.of(
+                "\"https://jp.cloud.langfuse.com\"",                 // $env:X = '"https://..."'
+                "'https://jp.cloud.langfuse.com/'",
+                "﻿https://jp.cloud.langfuse.com ",          // BOM + non-breaking space from a copy
+                " https://jp.cloud.langfuse.com​ ",
+                "jp.cloud.langfuse.com",                             // no scheme: https assumed
+                "https://jp.cloud.langfuse.com/api/public/otel",
+                "https://jp.cloud.langfuse.com/api/public/otel/v1/traces/")) {
+            var s = LangfuseTracer.resolve(new LangfuseProperties(null, url, "pk-lf-123", "sk-lf-456"));
+            assertThat(s.enabled()).as(url).isTrue();
+            assertThat(s.endpoint()).as(url).isEqualTo(expected);
+        }
+        // Quoted keys would otherwise be sent inside the Basic credentials and rejected with HTTP 401.
+        var s = LangfuseTracer.resolve(new LangfuseProperties(" \"true\" ", "https://jp.cloud.langfuse.com",
+                "\"pk-lf-123\"", "'sk-lf-456' "));
+        assertThat(s.authorization()).isEqualTo("Basic "
+                + Base64.getEncoder().encodeToString("pk-lf-123:sk-lf-456".getBytes(StandardCharsets.UTF_8)));
+        assertThat(s.warning()).isNull();
+    }
+
+    @Test
+    void unusableValuesAreReportedPreciselyWithoutEchoingThem() {
+        var s = LangfuseTracer.resolve(new LangfuseProperties(null, "https://my langfuse.example", "pk-lf-1", "sk-lf-1"));
+        assertThat(s.enabled()).isFalse();
+        assertThat(s.misconfigured()).isTrue();
+        assertThat(s.disabledReason()).contains("a space at position 11").doesNotContain("my langfuse");
+
+        var missing = LangfuseTracer.resolve(new LangfuseProperties(null, "https://jp.cloud.langfuse.com", "pk-lf-1", " "));
+        assertThat(missing.disabledReason()).isEqualTo("LANGFUSE_SECRET_KEY not set");
+        assertThat(missing.misconfigured()).isTrue();
+
+        // Only the base URL from .env.example, no keys: tracing simply off, nothing to warn about.
+        var untouched = LangfuseTracer.resolve(new LangfuseProperties(null, "https://cloud.langfuse.com", null, null));
+        assertThat(untouched.enabled()).isFalse();
+        assertThat(untouched.disabledReason()).isNull();
+
+        var swapped = LangfuseTracer.resolve(new LangfuseProperties(null, "https://jp.cloud.langfuse.com", "sk-lf-1", "pk-lf-1"));
+        assertThat(swapped.enabled()).isTrue();
+        assertThat(swapped.warning()).contains("swapped").doesNotContain("sk-lf-1");
+    }
+
+    @Test
+    void exportsOtlpOverHttpWithBasicAuthAndStoresTheSameTraceId() throws Exception {
+        List<String> paths = new CopyOnWriteArrayList<>();
+        List<String> auths = new CopyOnWriteArrayList<>();
+        List<String> types = new CopyOnWriteArrayList<>();
+        List<byte[]> bodies = new CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            paths.add(exchange.getRequestURI().getPath());
+            auths.add(exchange.getRequestHeaders().getFirst("Authorization"));
+            types.add(exchange.getRequestHeaders().getFirst("Content-Type"));
+            byte[] body = exchange.getRequestBody().readAllBytes();
+            if ("gzip".equalsIgnoreCase(exchange.getRequestHeaders().getFirst("Content-Encoding"))) {
+                body = new GZIPInputStream(new ByteArrayInputStream(body)).readAllBytes();
+            }
+            bodies.add(body);
+            exchange.getResponseHeaders().add("Content-Type", "application/x-protobuf");
+            exchange.sendResponseHeaders(200, -1);   // empty ExportTraceServiceResponse
+            exchange.close();
+        });
+        server.start();
+        // Quoted URL and keys, as they arrive from a careless $env: assignment: must still export.
+        LangfuseTracer live = new LangfuseTracer(new LangfuseProperties(null,
+                "\"http://127.0.0.1:" + server.getAddress().getPort() + "/\"", "\"pk-lf-test\"", "\"sk-lf-test\""));
+        try {
+            AppProperties props = new AppProperties(null, null, null, null, null,
+                    new AppProperties.Alerts("", 300, 10, 0.3, 3, 5000));
+            SimpleMeterRegistry meters = new SimpleMeterRegistry();
+            LlmTelemetryService telemetry = new LlmTelemetryService(meters,
+                    new AlertService(props, meters, new ObjectMapper()), new ObjectMapper().findAndRegisterModules(), null, live);
+
+            LlmCallDto recorded = telemetry.record("gemini-3.1-flash-lite", LlmTask.PRESCRIPTION_SCAN, 5968,
+                    LlmStatus.SUCCESS, 5, 0, null, new TokenUsage(1278, 430, 1708));
+            assertThat(live.flush(Duration.ofSeconds(10))).isTrue();
+
+            assertThat(recorded.langfuseTraceId()).matches("[0-9a-f]{32}");
+            assertThat(paths).containsExactly(LangfuseTracer.TRACES_PATH);
+            assertThat(auths).containsExactly("Basic "
+                    + Base64.getEncoder().encodeToString("pk-lf-test:sk-lf-test".getBytes(StandardCharsets.UTF_8)));
+            assertThat(types).containsExactly("application/x-protobuf");
+
+            // The OTLP payload carries the very trace id that is stored in llm_call_logs.langfuse_trace_id.
+            byte[] body = bodies.get(0);
+            assertThat(indexOf(body, HexFormat.of().parseHex(recorded.langfuseTraceId()))).isNotNegative();
+            String text = new String(body, StandardCharsets.ISO_8859_1);
+            assertThat(text).contains("gen_ai.usage.input_tokens").contains("gen_ai.usage.total_tokens")
+                    .contains("gemini-3.1-flash-lite").contains("llm.prescription_scan")
+                    .doesNotContain("sk-lf-test");
+            assertThat(LlmCallLogStore.toEntity(recorded).getLangfuseTraceId()).isEqualTo(recorded.langfuseTraceId());
+        } finally {
+            live.shutdown();
+            server.stop(0);
+        }
+    }
+
+    private static int indexOf(byte[] haystack, byte[] needle) {
+        outer:
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        return -1;
     }
 
     @Test
