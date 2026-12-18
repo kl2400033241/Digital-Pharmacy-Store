@@ -13,6 +13,7 @@ import com.zingzing.pharmacy.exception.ApiException;
 import com.zingzing.pharmacy.observability.LlmStatus;
 import com.zingzing.pharmacy.observability.LlmTask;
 import com.zingzing.pharmacy.observability.LlmTelemetryService;
+import com.zingzing.pharmacy.observability.TokenUsage;
 import com.zingzing.pharmacy.security.AppUserPrincipal;
 import com.zingzing.pharmacy.service.assistant.GeminiClient;
 import com.zingzing.pharmacy.service.assistant.GeminiClient.GeminiException;
@@ -154,7 +155,8 @@ public class PrescriptionScanService {
         String reason = matched == 0 ? (items.isEmpty() ? "No prescription lines could be read" : unresolved + " line(s) matched nothing")
                 : unresolved > 0 ? unresolved + " line(s) need manual review" : null;
         LlmCallDto call = telemetry.record(extraction.model(), LlmTask.PRESCRIPTION_SCAN, extraction.latencyMs(), status,
-                matched, unresolved, fellBack ? "Fallback Mode OCR after " + fallbackCause(notices) + (reason == null ? "" : "; " + reason) : reason);
+                matched, unresolved, fellBack ? "Fallback Mode OCR after " + fallbackCause(notices) + (reason == null ? "" : "; " + reason) : reason,
+                extraction.usage());
 
         int added = (int) items.stream().filter(i -> i.status() == ItemStatus.ADDED || i.status() == ItemStatus.PARTIAL).count();
         meters.counter("pharmacy.prescription.scans", "engine", extraction.engine().toLowerCase(Locale.ROOT),
@@ -191,7 +193,7 @@ public class PrescriptionScanService {
     }
 
     private record Extraction(String engine, String model, List<Candidate> candidates, List<ScanItem> unreadable,
-                              String doctor, String date, String notes, long latencyMs) {
+                              String doctor, String date, String notes, long latencyMs, TokenUsage usage) {
     }
 
     /** Vision across the free-tier models; null means Fallback Mode should run. */
@@ -231,7 +233,8 @@ public class PrescriptionScanService {
             attempts++;
             long t0 = System.nanoTime();
             try {
-                JsonNode json = gemini.extractFromImage(key, model, INSTRUCTION, image, mime, schema, limit);
+                GeminiClient.VisionResult vision = gemini.extractFromImage(key, model, INSTRUCTION, image, mime, schema, limit);
+                JsonNode json = vision.json();
                 long ms = (System.nanoTime() - t0) / 1_000_000;
                 List<Candidate> candidates = new ArrayList<>();
                 for (JsonNode item : json.path("items")) {
@@ -249,12 +252,13 @@ public class PrescriptionScanService {
                     notices.add(new Notice("warning", "ILLEGIBLE", "The prescription could not be read clearly."));
                 }
                 return new Extraction(ENGINE_VISION, model, candidates, List.of(), text(json, "doctor"),
-                        text(json, "date"), text(json, "notes"), ms);
+                        text(json, "date"), text(json, "notes"), ms, vision.usage());
             } catch (GeminiException e) {
                 long ms = (System.nanoTime() - t0) / 1_000_000;
                 telemetry.record(model, LlmTask.PRESCRIPTION_SCAN, ms, e.telemetryStatus(), 0, 0,
                         e.status() == 0 ? e.getMessage()
-                                : "HTTP " + e.status() + (e.reason() != null ? " " + e.reason() : "") + ": " + e.getMessage());
+                                : "HTTP " + e.status() + (e.reason() != null ? " " + e.reason() : "") + ": " + e.getMessage(),
+                        e.usage());
                 timedOut |= e.timedOut();
                 rateLimited |= e.status() == 429 || e.status() == 503;
                 if (e.keyRejected()) {
@@ -301,7 +305,8 @@ public class PrescriptionScanService {
         } else {
             notices.add(new Notice("info", "FALLBACK_MODE", "Read with local OCR (Fallback Mode). Handwriting may need review."));
         }
-        return new Extraction(ENGINE_OCR, LlmTelemetryService.BUILT_IN, candidates, unreadable, null, null, null, ms);
+        return new Extraction(ENGINE_OCR, LlmTelemetryService.BUILT_IN, candidates, unreadable, null, null, null, ms,
+                TokenUsage.NONE);
     }
 
     // ---------- catalog matching ----------

@@ -8,6 +8,7 @@ const STATUS_TONE = {
   SUCCESS: 'success', FALLBACK: 'info', RATE_LIMITED: 'warning', AUTH_ERROR: 'danger', PARSE_ERROR: 'danger', TIMEOUT: 'warning', NETWORK_ERROR: 'danger', LOW_CONFIDENCE: 'warning',
 };
 const pct = (v) => `${(Number(v || 0) * 100).toFixed(0)}%`;
+const num = (v) => Math.round(Number(v || 0)).toLocaleString();
 const taskLabel = (t) => (t ? t.replaceAll('_', ' ') : '-');
 const REFRESH_MS = 15000;
 
@@ -48,6 +49,7 @@ export default function ObservabilityTab() {
   const alerts = telemetry.activeAlerts || [];
   const models = telemetry.models || [];
   const mistakes = telemetry.mistakes;
+  const tokens = telemetry.tokens;
 
   return (
     <div className="obs">
@@ -96,11 +98,32 @@ export default function ObservabilityTab() {
         ))}
       </div>
 
+      {/* ---- token consumption (llm_call_logs) ---- */}
+      {tokens && (
+        <div className="obs-grid" aria-label="Token consumption">
+          <div className="obs-tile" title="Sum of total_tokens in llm_call_logs">
+            <span className="obs-tile-label">Total tokens</span>
+            <span className="obs-tile-value">{num(tokens.totalTokens)}</span>
+            <span className="obs-muted small">{tokens.persisted ? 'all persisted calls' : 'in-memory window (DB unavailable)'}</span>
+          </div>
+          <div className="obs-tile">
+            <span className="obs-tile-label">Input / output</span>
+            <span className="obs-tile-value">{num(tokens.inputTokens)} <span className="obs-muted">/</span> {num(tokens.outputTokens)}</span>
+            <span className="obs-muted small">prompt / candidates tokens</span>
+          </div>
+          <div className="obs-tile">
+            <span className="obs-tile-label">Avg tokens per call</span>
+            <span className="obs-tile-value">{num(tokens.avgTotalTokensPerCall)}</span>
+            <span className="obs-muted small">{num(tokens.callsWithUsage)} of {num(tokens.calls)} calls reported usage</span>
+          </div>
+        </div>
+      )}
+
       {/* ---- model comparison ---- */}
       <section className="card obs-card">
         <div className="card-header d-flex justify-content-between align-items-center">
           <h2 className="h6 mb-0"><i className="bi bi-bar-chart-line me-2" />Model comparison</h2>
-          <span className="obs-muted small">{telemetry.recordedCalls} calls in the last {telemetry.bufferCapacity}-call window</span>
+          <span className="obs-muted small">{num(telemetry.recordedCalls)} calls recorded{telemetry.persistent ? ' (persisted)' : ''} · stats over the last {num(telemetry.bufferCapacity)} calls</span>
         </div>
         {models.length === 0 ? (
           <div className="card-body"><EmptyState icon="bi-activity" title="No LLM calls yet">Assistant chats and prescription scans appear here.</EmptyState></div>
@@ -108,7 +131,7 @@ export default function ObservabilityTab() {
           <div className="table-responsive">
             <table className="table align-middle mb-0 obs-table">
               <thead>
-                <tr><th>Model</th><th>Calls</th><th>Success</th><th>Fallback</th><th>Errors</th><th>Avg / p95</th><th>Mistake rate</th><th>Feedback</th><th>Best task</th><th>Weak task</th></tr>
+                <tr><th>Model</th><th>Calls</th><th>Success</th><th>Fallback</th><th>Errors</th><th>Avg / p95</th><th>Mistake rate</th><th>Tokens in / out</th><th>Avg tokens</th><th>Feedback</th><th>Best task</th><th>Weak task</th></tr>
               </thead>
               <tbody>
                 {models.map((m) => (
@@ -120,6 +143,8 @@ export default function ObservabilityTab() {
                     <td className={m.errorRate > 0 ? 'text-danger' : ''}>{pct(m.errorRate)}</td>
                     <td>{Math.round(m.avgLatencyMs)} / {m.p95LatencyMs} ms</td>
                     <td className={m.unresolvedRate > 0.3 ? 'text-warning-emphasis fw-semibold' : ''}>{pct(m.unresolvedRate)}</td>
+                    <td className="text-nowrap" title={`${num(m.totalTokens)} total tokens`}>{num(m.inputTokens)} / {num(m.outputTokens)}</td>
+                    <td>{num(m.avgTotalTokens)}</td>
                     <td><i className="bi bi-hand-thumbs-up" /> {m.positiveFeedback} <i className="bi bi-hand-thumbs-down ms-1" /> {m.negativeFeedback}</td>
                     <td><span className="obs-task good">{taskLabel(m.bestTask)}</span></td>
                     <td>{m.weakTask && m.weakTask !== m.bestTask ? <span className="obs-task weak">{taskLabel(m.weakTask)}</span> : '-'}</td>
@@ -161,7 +186,7 @@ export default function ObservabilityTab() {
         ) : (
           <div className="table-responsive obs-log">
             <table className="table table-sm align-middle mb-0 obs-table">
-              <thead><tr><th>Time</th><th>Task</th><th>Model</th><th>Status</th><th>Latency</th><th>Matched / unresolved</th><th>Reason</th><th>Request</th></tr></thead>
+              <thead><tr><th>Time</th><th>Task</th><th>Model</th><th>Status</th><th>Latency</th><th>Tokens</th><th>Matched / unresolved</th><th>Reason</th><th>Request</th></tr></thead>
               <tbody>
                 {recentCalls.map((c) => (
                   <tr key={c.id}>
@@ -171,6 +196,9 @@ export default function ObservabilityTab() {
                     <td><span className={`status-badge tone-${STATUS_TONE[c.status] || 'secondary'}`}>{c.status.replaceAll('_', ' ').toLowerCase()}</span>
                       {c.feedback && <i className={`bi bi-hand-thumbs-${c.feedback} ms-1`} title={`User rated ${c.feedback}`} />}</td>
                     <td className={c.latencyMs > thresholds.highLatencyMs ? 'text-danger fw-semibold' : ''}>{c.latencyMs} ms</td>
+                    <td className="text-nowrap" title={`input ${c.inputTokens || 0} · output ${c.outputTokens || 0}${c.langfuseTraceId ? ` · Langfuse trace ${c.langfuseTraceId}` : ''}`}>
+                      {c.totalTokens ? num(c.totalTokens) : <span className="obs-muted">0</span>}
+                      {c.langfuseTraceId && <i className="bi bi-diagram-3 ms-1 obs-muted" aria-label="Traced in Langfuse" />}</td>
                     <td>{c.matchedItems} / <span className={c.unresolvedItems ? 'text-warning-emphasis' : ''}>{c.unresolvedItems}</span></td>
                     <td className="obs-reason" title={c.reason}>{c.reason || '-'}</td>
                     <td><code className="obs-muted small">{c.requestId ? c.requestId.slice(0, 8) : '-'}</code></td>

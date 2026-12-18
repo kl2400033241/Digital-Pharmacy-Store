@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.zingzing.pharmacy.config.AppProperties;
+import com.zingzing.pharmacy.observability.TokenUsage;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -63,7 +64,22 @@ public class GeminiClient {
     public record FunctionCall(String name, JsonNode args) {
     }
 
-    public record Result(String text, List<FunctionCall> calls) {
+    /** A model reply and the tokens it cost (zero when the response had no usageMetadata). */
+    public record Result(String text, List<FunctionCall> calls, TokenUsage usage) {
+        public Result {
+            usage = TokenUsage.orNone(usage);
+        }
+
+        public Result(String text, List<FunctionCall> calls) {
+            this(text, calls, TokenUsage.NONE);
+        }
+    }
+
+    /** Structured JSON read from an image, and the tokens the call cost. */
+    public record VisionResult(JsonNode json, TokenUsage usage) {
+        public VisionResult {
+            usage = TokenUsage.orNone(usage);
+        }
     }
 
     /**
@@ -78,17 +94,27 @@ public class GeminiClient {
         private final int status;
         private final Duration retryAfter;
         private final String reason;
+        private final TokenUsage usage;
 
         public GeminiException(int status, String message, Duration retryAfter) {
             this(status, message, retryAfter, null);
         }
 
         public GeminiException(int status, String message, Duration retryAfter, String reason) {
+            this(status, message, retryAfter, reason, TokenUsage.NONE);
+        }
+
+        /** usage: tokens Google billed before the reply turned out unusable (e.g. malformed JSON). */
+        public GeminiException(int status, String message, Duration retryAfter, String reason, TokenUsage usage) {
             super(message);
             this.status = status;
             this.retryAfter = retryAfter;
             this.reason = reason;
+            this.usage = TokenUsage.orNone(usage);
         }
+
+        /** Tokens the failed call still consumed; zero for HTTP errors, timeouts and network failures. */
+        public TokenUsage usage() { return usage; }
 
         public int status() { return status; }
         public Duration retryAfter() { return retryAfter; }
@@ -164,8 +190,8 @@ public class GeminiClient {
      * instruction, answered as JSON that follows responseSchema. Returns the parsed
      * JSON; a reply that is not valid JSON raises a PARSE_ERROR-style exception (status 422).
      */
-    public JsonNode extractFromImage(String apiKey, String model, String instruction, byte[] image, String mimeType,
-                                     JsonNode responseSchema) {
+    public VisionResult extractFromImage(String apiKey, String model, String instruction, byte[] image, String mimeType,
+                                         JsonNode responseSchema) {
         return extractFromImage(apiKey, model, instruction, image, mimeType, responseSchema, visionTimeout);
     }
 
@@ -178,8 +204,8 @@ public class GeminiClient {
      * As above, waiting at most callTimeout (the scanner passes what is left of its budget
      * when that is less than the vision timeout).
      */
-    public JsonNode extractFromImage(String apiKey, String model, String instruction, byte[] image, String mimeType,
-                                     JsonNode responseSchema, Duration callTimeout) {
+    public VisionResult extractFromImage(String apiKey, String model, String instruction, byte[] image, String mimeType,
+                                         JsonNode responseSchema, Duration callTimeout) {
         if (model == null || !MODEL_ID.matcher(model).matches()) {
             throw new GeminiException(400, "Unsupported model id", null);
         }
@@ -199,11 +225,12 @@ public class GeminiClient {
         try {
             JsonNode json = mapper.readTree(text);
             if (json == null || !json.isObject()) {
-                throw new GeminiException(422, "The model did not return a JSON object", null, "PARSE_ERROR");
+                throw new GeminiException(422, "The model did not return a JSON object", null, "PARSE_ERROR",
+                        result.usage());
             }
-            return json;
+            return new VisionResult(json, result.usage());
         } catch (IOException e) {
-            throw new GeminiException(422, "The model returned malformed JSON", null, "PARSE_ERROR");
+            throw new GeminiException(422, "The model returned malformed JSON", null, "PARSE_ERROR", result.usage());
         }
     }
 
@@ -261,7 +288,7 @@ public class GeminiClient {
                 calls.add(new FunctionCall(fc.get("name").asText(), fc.path("args")));
             }
         }
-        return new Result(text.toString().trim(), calls);
+        return new Result(text.toString().trim(), calls, TokenUsage.fromGemini(json));
     }
 
     /** Google's ErrorInfo reason, e.g. API_KEY_INVALID or ACCESS_TOKEN_TYPE_UNSUPPORTED. */
