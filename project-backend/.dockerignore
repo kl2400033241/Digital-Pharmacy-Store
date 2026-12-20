@@ -1,0 +1,24 @@
+# Only pom.xml and src/ are needed by the Dockerfile; keep secrets and build output out of the context.
+.env
+.env.*
+!.env.example
+*.launch
+target/
+logs/
+uploads/
+.mvn/
+mvnw
+mvnw.cmd
+.idea/
+.vscode/
+.settings/
+.project
+.classpath
+.factorypath
+bin/
+*.iml
+*.log
+*.mv.db
+*.trace.db
+Dockerfile
+.dockerignore
