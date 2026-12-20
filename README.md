@@ -107,8 +107,13 @@ At startup the backend logs the active engine and JDBC URL (`Database engine: Po
 
 ```bash
 cd project-backend
+cp .env.example .env            # fill in locally; .env is gitignored and loaded automatically
 ./mvnw spring-boot:run          # Windows: mvnw.cmd spring-boot:run
 ```
+
+Spring Boot reads `project-backend/.env` from the working directory (`spring.config.import=optional:file:.env[.properties]`). Real environment variables from the OS, the IDE run configuration or the hosting platform always override it, and a missing file is ignored, so deployments just set environment variables as usual. Tests never read `.env`. `DOTENV_PATH` points the import at another file.
+
+**Eclipse:** use *File → Import → Maven → Existing Maven Projects*, pick `project-backend` (the Git repository stays where it is), then *Maven → Update Project* if needed. The project needs JDK 21 or newer (`java.version` in `pom.xml`) and a current m2e. Run `com.zingzing.pharmacy.PharmacyApplication` as a Java Application with the project folder as the working directory, which is Eclipse's default, so `.env` is picked up. Eclipse metadata and `*.launch` files are gitignored.
 
 Runs on `http://localhost:8080` (health check: `GET /actuator/health`). Set `DB_PASSWORD` (or use the setup script above). On first start with an empty database it seeds 22 medicines, sample orders with tracking history, and the demo accounts. If `ADMIN_PASSWORD` / `USER_PASSWORD` are not set, a random one-time password is generated and printed to the console. Nothing is stored in a file.
 
@@ -116,10 +121,19 @@ Runs on `http://localhost:8080` (health check: `GET /actuator/health`). Set `DB_
 
 ```bash
 cd project-frontend
-cp .env.example .env            # adjust values locally; .env is gitignored
+cp .env.example .env.local      # adjust values locally; .env and .env.local are gitignored
 npm install
 npm run dev                     # http://localhost:5173
 ```
+
+**VS Code:** open the `project-frontend` folder. `.vscode/launch.json` has a "Vite dev server" configuration and a Chrome debug configuration. Personal settings go in `.vscode/settings.json`, which is gitignored. Only `VITE_*` variables reach the browser and they are public, so backend secrets (`DB_PASSWORD`, `GEMINI_API_KEY`, `LANGFUSE_SECRET_KEY`, `JWT_SECRET`) never go in frontend env files.
+
+### Deployment
+
+Nothing secret is committed, so each host injects settings as environment variables:
+
+- **Backend:** build with `./mvnw -DskipTests package` and run `java -jar target/pharmacy-backend-1.0.0.jar`. Set `DB_URL` (or `DB_HOST`/`DB_PORT`/`DB_NAME`), `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `ADMIN_PASSWORD`, `USER_PASSWORD`, `GEMINI_API_KEY`, the `LANGFUSE_*` keys, `CORS_ALLOWED_ORIGINS=<frontend URL>`, `MCP_ALLOW_LOCAL=false` and, if remote MCP clients need access, `MCP_SERVER_TOKEN`. `PORT` is honoured. No `.env` file is needed on the server.
+- **Frontend (e.g. Vercel, `vercel.json` included):** build command `npm run build`, output `dist`, and set `VITE_API_BASE_URL=<backend URL>` in the project's environment variables. Vite inlines it at build time, so redeploy after changing it.
 
 ## Environment variables
 
@@ -127,7 +141,8 @@ npm run dev                     # http://localhost:5173
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | PostgreSQL connection | `jdbc:postgresql://localhost:5432/digital_pharmacy` / `digital_pharmacy` / none (required) |
+| `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | PostgreSQL connection | `jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}` / `digital_pharmacy` / none (required) |
+| `DB_HOST` / `DB_PORT` / `DB_NAME` | Build the JDBC URL when `DB_URL` is unset | `localhost` / `5432` / `digital_pharmacy` |
 | `SPRING_PROFILES_ACTIVE` | `h2` = throwaway in-memory database instead of PostgreSQL | none |
 | `JWT_SECRET` | HMAC signing key, at least 32 bytes | random key per process |
 | `JWT_EXPIRATION_MINUTES` | Token lifetime | `480` |

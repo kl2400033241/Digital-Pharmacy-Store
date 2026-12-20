@@ -4,3 +4,11 @@ Thumbs.db
 # Runtime output: rolling logs and temporary prescription uploads
 logs/
 uploads/
+
+# Local secrets and machine-specific configs (templates like .env.example stay tracked)
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.md
+*.launch

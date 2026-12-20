@@ -9,3 +9,15 @@ target/
 *.trace.db
 logs/
 uploads/
+
+# Local secrets: only the placeholder template is tracked
+.env.*
+!.env.example
+
+# Eclipse / m2e metadata and run configurations (launch files can hold env vars)
+.project
+.classpath
+.settings/
+.factorypath
+bin/
+*.launch

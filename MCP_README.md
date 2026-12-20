@@ -94,6 +94,24 @@ curl -s http://localhost:8080/mcp -H "Content-Type: application/json" -H "Author
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_medicines","arguments":{"query":"paracetamol","in_stock_only":true}}}'
 ```
 
+## Optional: PostgreSQL MCP server for AI debugging
+
+This is separate from the app. Nothing MCP-related goes into `pom.xml` (the `/mcp` server above is plain Spring MVC), and the repo/code MCP usage above needs no extra password. To let an AI client query the database directly, run the reference PostgreSQL MCP server through `npx`. It runs every query in a read-only transaction. Prefer a read-only login where you have one, otherwise reuse the same `DB_USERNAME` / `DB_PASSWORD` as the backend:
+
+```json
+{
+  "mcpServers": {
+    "pharmacy-db": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres",
+               "postgresql://<DB_USERNAME>:<URL-encoded DB_PASSWORD>@localhost:5432/digital_pharmacy"]
+    }
+  }
+}
+```
+
+Keep the filled-in copy outside Git: `*.local.json` is gitignored (for example `mcp-postgres.local.json` at the repo root). Claude Code users can run `claude mcp add pharmacy-db --scope local -- npx -y @modelcontextprotocol/server-postgres "<connection URL>"` instead, which stores it in the user config, not the repo.
+
 ## Tests
 
 `McpServerIntegrationTest` covers `initialize` (version negotiation and session header), `tools/list`, every tool through `tools/call`, tool and protocol errors, and token checks. `McpAccessPolicyTest` covers loopback-only mode, the production setting, disabled mode and `Origin` checks.

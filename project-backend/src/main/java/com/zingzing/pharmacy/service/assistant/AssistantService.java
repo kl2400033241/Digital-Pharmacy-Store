@@ -71,7 +71,7 @@ public class AssistantService {
     public StatusResponse status(AppUserPrincipal principal) {
         Session s = sessions.get(principal.getId());
         String key = keys.activeKey(s);
-        String source = s.apiKey() != null ? "SESSION" : key != null ? "ENVIRONMENT" : "NONE";
+        String source = keys.keySource(s);
         String model = keys.preferredModel(s);
         List<ModelOption> models = GeminiClient.MODELS.stream().map(m -> new ModelOption(m, GeminiClient.label(m))).toList();
         GeminiKeyResolver.Rejection rejection = keys.rejection(key);

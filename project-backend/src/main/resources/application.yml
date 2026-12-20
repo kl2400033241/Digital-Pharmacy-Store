@@ -1,6 +1,7 @@
 # Digital Medical & Pharmacy - Zing Zing Pharmacy backend configuration.
 # Data is stored in the PostgreSQL database "digital_pharmacy". Every credential
-# is read from environment variables; no password has a default value here.
+# is read from environment variables (or a local gitignored .env, see spring.config.import);
+# no password has a default value here.
 # For a quick throwaway run without PostgreSQL, start with the "h2" profile
 # (SPRING_PROFILES_ACTIVE=h2) - H2 is never used unless that profile is chosen.
 server:
@@ -9,8 +10,14 @@ server:
 spring:
   application:
     name: zing-zing-pharmacy
+  config:
+    # Local development: KEY=VALUE pairs from a gitignored .env in the working directory
+    # (the project folder when launched from Eclipse or mvnw). Real OS / deployment
+    # environment variables always take precedence, and a missing file is ignored.
+    # DOTENV_PATH points elsewhere; the test config points it at a file that does not exist.
+    import: optional:file:${DOTENV_PATH:.env}[.properties]
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/digital_pharmacy}
+    url: ${DB_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:digital_pharmacy}}
     username: ${DB_USERNAME:digital_pharmacy}
     password: ${DB_PASSWORD:}
   jpa:

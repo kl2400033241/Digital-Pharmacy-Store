@@ -5,3 +5,8 @@ dist/
 .env.*.local
 *.log
 .vercel
+# Any other env file except the placeholder template
+.env.*
+!.env.example
+# Personal VS Code overrides (shared launch/extension files stay tracked)
+.vscode/settings.json
